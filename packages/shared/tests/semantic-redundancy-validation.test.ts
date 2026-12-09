@@ -45,7 +45,7 @@ function manifestFor(ids: string[]) {
     },
     scoringVersion: 1,
     signalScope: "description-only" as const,
-    providerId: "typesafe",
+    providerId: "ollama",
     modelId: "jev-pinned",
     rubricVersion: 1,
     budget: { maxRequests: 19_900, maxTokens: Number.MAX_SAFE_INTEGER, maxDurationMs: 60_000 },

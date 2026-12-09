@@ -762,7 +762,7 @@ export function createRedundancyRoutes(deps: RedundancyRoutesDeps): RouteModule 
           properties: {
             requestId: { type: "string" },
             precondition: { type: "string" },
-            provider: { const: "TypeSafe" },
+            provider: { const: "Ollama" },
             modelId: { type: "string" },
             eligibleGameCount: { type: "integer" },
             pairCount: { type: "integer" },

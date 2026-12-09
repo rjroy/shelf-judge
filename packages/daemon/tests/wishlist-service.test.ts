@@ -3915,7 +3915,6 @@ describe("wishlist service", () => {
           });
           revisionAfterInsertedHit = cache.mutationRevision();
           return createJevGateway({
-            apiKey: "test-only-key",
             fetch: transport,
             admitAndDispatch: admit,
           });
@@ -4005,7 +4004,6 @@ describe("wishlist service", () => {
         loadWishlist: () => storage.loadWishlist(),
         createGateway: (admit) =>
           createJevGateway({
-            apiKey: "test-only-key",
             fetch: transport,
             admitAndDispatch: admit,
           }),
@@ -4152,7 +4150,6 @@ describe("wishlist service", () => {
         readCurrent: () => sourceAdapter.readCurrent(),
         createGateway: (admit) => {
           const gateway = createJevGateway({
-            apiKey: "test-only-key",
             fetch: secondTransport,
             admitAndDispatch: admit,
           });

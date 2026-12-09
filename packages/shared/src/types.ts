@@ -1824,7 +1824,7 @@ export type JevRunScopeDisclosure =
 export interface JevRunPreviewBase {
   requestId: string;
   precondition: string;
-  provider: "TypeSafe";
+  provider: "Ollama";
   modelId: string;
   eligibleGameCount: number;
   pairCount: number;

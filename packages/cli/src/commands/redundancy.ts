@@ -320,7 +320,7 @@ function formatRunProgress(status: JevRefreshProgressResponse): string {
     }
     if (progress.stopReason === "provider-limit") {
       lines.push(
-        "Run stopped at a legacy local budget limit (provider-limit); this code does not establish that TypeSafe rate-limited the request. Prior checkpoints are retained.",
+        "Run stopped at a legacy local budget limit (provider-limit); this code does not establish that Ollama rate-limited the request. Prior checkpoints are retained.",
       );
     } else if (progress.stopReason === "provider-unconfigured") {
       lines.push(

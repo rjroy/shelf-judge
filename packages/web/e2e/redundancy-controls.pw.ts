@@ -347,7 +347,7 @@ async function installDaemon(page: Page) {
           response = {
             requestId: "req-1",
             precondition: "pre-1",
-            provider: "TypeSafe",
+            provider: "Ollama",
             modelId: "model-1",
             eligibleGameCount: 3,
             pairCount: 2,
@@ -468,8 +468,8 @@ test("selected run limits bind the preview and changing them clears it", async (
   await expect(preview).toContainText("1,200 HTTP attempts");
   await expect(preview).toContainText("90 minutes");
   await expect(preview).toContainText("245,000 reported tokens");
-  await expect(preview).toContainText("TypeSafe");
-  await expect(preview).toContainText("allow owner notes to be sent to TypeSafe");
+  await expect(preview).toContainText("Ollama");
+  await expect(preview).toContainText("allow owner notes to be sent to Ollama");
   await expect(preview).not.toContainText(/retention|may retain|unspecified/i);
   const previewCall = await page.evaluate(() =>
     (
@@ -654,7 +654,7 @@ test("note consent is opt-in and declining still runs without note text", async 
   ).toBeVisible();
   await page.getByRole("button", { name: "Preview one run" }).click();
   const preview = page.getByRole("region", { name: "Before you run" });
-  await expect(preview).toContainText("TypeSafe");
+  await expect(preview).toContainText("Ollama");
   await expect(preview).toContainText("2 game pairs");
   await expect(preview).not.toContainText(/retention|may retain|unspecified/i);
   await expect(preview).toContainText("1,000 HTTP attempts");

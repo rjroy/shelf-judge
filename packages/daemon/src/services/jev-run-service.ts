@@ -1462,7 +1462,6 @@ function terminalStopReasonFor(error: unknown): JevRunStopReason | undefined {
   if (error.code === "attempt-limit-exhausted") return "application-attempt-limit";
   if (error.code === "reported-token-threshold") return "application-token-threshold";
   if (error.code === "budget-exhausted") return "provider-limit";
-  if (error.code === "not-configured") return "provider-unconfigured";
   return undefined;
 }
 

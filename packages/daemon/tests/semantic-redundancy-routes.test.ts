@@ -267,7 +267,7 @@ describe("semantic redundancy routes", () => {
           body: {
             requestId: "request-safe",
             precondition: "opaque-token",
-            provider: "TypeSafe",
+            provider: "Ollama",
             modelId: "jev-test",
             eligibleGameCount: 2,
             pairCount: 1,
@@ -317,7 +317,7 @@ describe("semantic redundancy routes", () => {
     expect(preview.headers.get("ETag")).toBeNull();
     const previewBody = (await preview.json()) as Record<string, unknown>;
     expect(previewBody).toMatchObject({
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "jev-test",
       pairCount: 1,
       providerConfigured: false,
@@ -328,7 +328,7 @@ describe("semantic redundancy routes", () => {
     expect(previewBody).not.toHaveProperty("retentionCaveat");
     expect(JSON.stringify(previewBody)).not.toMatch(/retention/i);
     expect(JSON.stringify(previewBody)).not.toContain(
-      "TypeSafe's default retention duration is unspecified",
+      "Ollama's default retention duration is unspecified",
     );
     expect(JSON.stringify(previewBody)).not.toContain("do not promise provider-side erasure");
 

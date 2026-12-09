@@ -440,7 +440,7 @@ async function wishlistFixture(
       data = {
         requestId: "preview-1",
         precondition: "frozen-source-1",
-        provider: "TypeSafe",
+        provider: "Ollama",
         modelId: "fixture-model",
         eligibleGameCount: candidates,
         pairCount: 3,
@@ -558,7 +558,7 @@ test("prepares and starts an all-candidate wishlist run only after disclosure, t
   await expect(page.getByRole("heading", { name: "Review before starting" })).toBeVisible();
   await expect(page.getByText(/3 description comparisons may be sent/)).toBeVisible();
   const disclosure = page.getByRole("group", { name: "Review before starting" });
-  await expect(disclosure).toContainText("Provider: TypeSafe · Model: fixture-model");
+  await expect(disclosure).toContainText("Provider: Ollama · Model: fixture-model");
   await expect(disclosure).toContainText("3 description comparisons may be sent");
   await expect(disclosure).not.toContainText(/retention|may retain|unspecified/i);
   expect(calls.filter((call) => call.url.includes("run-preview"))).toHaveLength(1);

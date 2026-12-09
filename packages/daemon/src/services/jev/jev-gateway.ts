@@ -8,7 +8,7 @@ import {
 export { JEV_QUESTION_VERSION, JEV_RUBRIC_VERSION } from "./jev-judgment-contract.js";
 
 export const JEV_MODEL_ID = JEV_JUDGMENT_CONTRACT.modelId;
-export const JEV_API_URL = "https://api.typesafe.ai/v1/systemone";
+export const JEV_API_URL = "http://127.0.0.1:11434/v1/systemone";
 
 const MAX_GAME_NAME_CHARS = 200;
 const MAX_SOURCE_TEXT_CHARS = 12_000;
@@ -21,8 +21,13 @@ export const JEV_GATEWAY_LIMITS = Object.freeze({
   maxReportedTokensPerInstance: 200_000,
 });
 
+/**
+ * Local-only similarity never gates on credentials: the Ollama provider needs
+ * none. Model unavailability surfaces at request time as a transport failure,
+ * which the run layer reports while retaining factual-only scoring.
+ */
 export function isJevGatewayConfigured(): boolean {
-  return Boolean(process.env.TYPESAFE_API_KEY);
+  return true;
 }
 
 const GameNameSchema = z
@@ -75,7 +80,6 @@ export interface JevPairResult {
 }
 
 export type JevGatewayErrorCode =
-  | "not-configured"
   | "invalid-request"
   | "response-invalid"
   | "model-mismatch"
@@ -214,7 +218,6 @@ const JevResponseSchema = z
   .strict();
 
 export interface JevGatewayOptions {
-  apiKey?: string;
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   logger?: Logger;
   wait?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
@@ -313,7 +316,7 @@ function parseScoreAnswer(
         : issuePath === "score"
           ? "invalid-score-value"
           : "invalid-answer-shape";
-    throw new JevGatewayError("response-invalid", "TypeSafe answer failed validation", undefined, {
+    throw new JevGatewayError("response-invalid", "Ollama answer failed validation", undefined, {
       reason,
       fieldPath:
         issuePath === "probabilities" || issuePath === "score" || issuePath === "confidence"
@@ -340,7 +343,7 @@ function parseScoreAnswer(
   if (!validLegend || !validProbabilities || !validScore)
     throw new JevGatewayError(
       "response-invalid",
-      "TypeSafe Score levels or probabilities failed validation",
+      "Ollama Score levels or probabilities failed validation",
       undefined,
       {
         reason: !validScore
@@ -400,7 +403,6 @@ function defaultWait(milliseconds: number, signal?: AbortSignal): Promise<void> 
 }
 
 export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
-  const apiKey = options.apiKey ?? process.env.TYPESAFE_API_KEY;
   const transport = options.fetch ?? globalThis.fetch;
   const logger = options.logger ?? createLogger("jev-gateway");
   const wait = options.wait ?? defaultWait;
@@ -425,8 +427,6 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
       } catch {
         throw new JevGatewayError("invalid-request", "Jev pair request failed validation");
       }
-      if (!apiKey)
-        throw new JevGatewayError("not-configured", "TypeSafe API key is not configured");
       throwIfAborted(signal);
       if (reportedTokens >= maxReportedTokens)
         throw new JevGatewayError(
@@ -453,7 +453,6 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
       });
       try {
         const response = await thisCall({
-          apiKey,
           body,
           fetch: transport,
           signal,
@@ -491,7 +490,7 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
                     : "response";
           throw new JevGatewayError(
             "response-invalid",
-            "TypeSafe response failed validation",
+            "Ollama response failed validation",
             undefined,
             {
               reason: "invalid-envelope",
@@ -502,7 +501,7 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
         if (parsed.data.model !== JEV_MODEL_ID)
           throw new JevGatewayError(
             "model-mismatch",
-            "TypeSafe resolved an unexpected model",
+            "Ollama resolved an unexpected model",
             undefined,
             {
               reason: "unexpected-model",
@@ -523,7 +522,7 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
         )
           throw new JevGatewayError(
             "response-invalid",
-            "TypeSafe response omitted or added an answer",
+            "Ollama response omitted or added an answer",
             undefined,
             {
               reason: "unexpected-answer-ids",
@@ -579,7 +578,7 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
             : error instanceof z.ZodError
               ? new JevGatewayError(
                   "response-invalid",
-                  "TypeSafe answer failed validation",
+                  "Ollama answer failed validation",
                   undefined,
                   {
                     reason: "invalid-answer-schema",
@@ -601,7 +600,7 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
           mode: pairRequest.mode,
           ...(safeError instanceof JevGatewayError ? safeResponseErrorContext(safeError) : {}),
         });
-        throw safeError ?? new JevGatewayError("http-failure", "TypeSafe request failed");
+        throw safeError ?? new JevGatewayError("http-failure", "Ollama request failed");
       } finally {
         inFlight -= 1;
       }
@@ -610,7 +609,6 @@ export function createJevGateway(options: JevGatewayOptions = {}): JevGateway {
 }
 
 async function thisCall(input: {
-  apiKey: string;
   body: string;
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   signal?: AbortSignal;
@@ -675,11 +673,7 @@ async function thisCall(input: {
     const response = await awaitWithAbort(receipt.response, input.signal);
     if (response.status === 429 || response.status === 529) {
       if (attempt === JEV_GATEWAY_LIMITS.maxRetriesPerEvaluation) {
-        throw new JevGatewayError(
-          "rate-limited",
-          "TypeSafe retry budget exhausted",
-          response.status,
-        );
+        throw new JevGatewayError("rate-limited", "Ollama retry budget exhausted", response.status);
       }
       const delay =
         parseRetryAfter(response) ??
@@ -697,7 +691,7 @@ async function thisCall(input: {
     if (!response.ok)
       throw new JevGatewayError(
         "http-failure",
-        "TypeSafe returned an unsuccessful response",
+        "Ollama returned an unsuccessful response",
         response.status,
       );
     try {
@@ -706,7 +700,7 @@ async function thisCall(input: {
       if (error instanceof JevGatewayError && error.code === "aborted") throw error;
       throw new JevGatewayError(
         "response-invalid",
-        "TypeSafe response was not valid JSON",
+        "Ollama response was not valid JSON",
         response.status,
         {
           reason: "invalid-json",
@@ -715,7 +709,7 @@ async function thisCall(input: {
       );
     }
   }
-  throw new JevGatewayError("rate-limited", "TypeSafe retry budget exhausted");
+  throw new JevGatewayError("rate-limited", "Ollama retry budget exhausted");
 }
 
 function awaitWithAbort<Value>(
@@ -761,7 +755,6 @@ function awaitWithAbort<Value>(
 }
 
 function invokeFetch(input: {
-  apiKey: string;
   body: string;
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   signal?: AbortSignal;
@@ -771,7 +764,6 @@ function invokeFetch(input: {
       input.fetch(JEV_API_URL, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${input.apiKey}`,
           "content-type": "application/json",
         },
         body: input.body,
@@ -779,10 +771,10 @@ function invokeFetch(input: {
       }),
     ).catch(() => {
       throwIfAborted(input.signal);
-      throw new JevGatewayError("http-failure", "TypeSafe transport failed");
+      throw new JevGatewayError("http-failure", "Ollama transport failed");
     });
   } catch {
     throwIfAborted(input.signal);
-    return Promise.reject(new JevGatewayError("http-failure", "TypeSafe transport failed"));
+    return Promise.reject(new JevGatewayError("http-failure", "Ollama transport failed"));
   }
 }

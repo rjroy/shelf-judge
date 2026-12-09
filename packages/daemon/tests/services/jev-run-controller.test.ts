@@ -33,10 +33,7 @@ import { createTestApp } from "../helpers/test-app.js";
 const observedAt = "2026-10-04T00:00:00.000Z";
 const directories: string[] = [];
 const caches: JevPairCache[] = [];
-const initialApiKey = process.env.TYPESAFE_API_KEY;
 afterEach(async () => {
-  if (initialApiKey === undefined) delete process.env.TYPESAFE_API_KEY;
-  else process.env.TYPESAFE_API_KEY = initialApiKey;
   for (const cache of caches.splice(0)) cache.close();
   await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
@@ -191,7 +188,6 @@ async function harness(
   });
   await storage.saveWishlist([wishlistEntry()]);
   await storage.hydrateSourceVector?.();
-  process.env.TYPESAFE_API_KEY = "controller-test-key";
   let fakeNow = Date.now();
   let gatewayConfigured = options.gatewayConfigured ?? true;
   let gatewayCalls = 0;

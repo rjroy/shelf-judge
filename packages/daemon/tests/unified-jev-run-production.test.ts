@@ -142,7 +142,6 @@ describe("production unified Jev run preparation", () => {
       } as never,
     });
     let providerCalls = 0;
-    const originalApiKey = process.env.TYPESAFE_API_KEY;
     try {
       const collection = await context.storageService.loadCollection();
       collection.axes = [axis()];
@@ -202,7 +201,6 @@ describe("production unified Jev run preparation", () => {
       ]);
       await context.storageService.hydrateSourceVector?.();
 
-      process.env.TYPESAFE_API_KEY = "unified-run-test-key";
       const worker = createJevRunWorker({
         storageService: context.storageService,
         predictionService: context.predictionService,
@@ -232,14 +230,14 @@ describe("production unified Jev run preparation", () => {
       expect(collectionPreview.body.pairCount).toBe(4);
       expect(collectionPreview.body.descriptionBearingPairCount).toBe(4);
       expect(collectionPreview.body).toMatchObject({
-        provider: "TypeSafe",
+        provider: "Ollama",
         noteTransmissionPermitted: false,
       });
       expect(collectionPreview.body.limits.maxProviderAttempts).toBeGreaterThan(0);
       expect(collectionPreview.body).not.toHaveProperty("retentionCaveat");
       expect(JSON.stringify(collectionPreview.body)).not.toMatch(/retention/i);
       expect(JSON.stringify(collectionPreview.body)).not.toContain(
-        "TypeSafe's default retention duration is unspecified",
+        "Ollama's default retention duration is unspecified",
       );
       expect(JSON.stringify(collectionPreview.body)).not.toContain(
         "do not promise provider-side erasure",
@@ -287,7 +285,7 @@ describe("production unified Jev run preparation", () => {
       expect(wishlistPreview.body.scope.sendablePairCount).toBe(3);
       expect(wishlistPreview.body.noteBearingPairCount).toBe(0);
       expect(wishlistPreview.body).toMatchObject({
-        provider: "TypeSafe",
+        provider: "Ollama",
         noteTransmissionPermitted: false,
         signalScope: { ownerNotes: false },
       });
@@ -295,7 +293,7 @@ describe("production unified Jev run preparation", () => {
       expect(wishlistPreview.body).not.toHaveProperty("retentionCaveat");
       expect(JSON.stringify(wishlistPreview.body)).not.toMatch(/retention/i);
       expect(JSON.stringify(wishlistPreview.body)).not.toContain(
-        "TypeSafe's default retention duration is unspecified",
+        "Ollama's default retention duration is unspecified",
       );
       expect(JSON.stringify(wishlistPreview.body)).not.toContain(
         "do not promise provider-side erasure",
@@ -334,8 +332,130 @@ describe("production unified Jev run preparation", () => {
       expect(staleStart.status).toBe(412);
       expect(providerCalls).toBe(6);
     } finally {
-      if (originalApiKey === undefined) delete process.env.TYPESAFE_API_KEY;
-      else process.env.TYPESAFE_API_KEY = originalApiKey;
+      cache.close();
+    }
+  });
+
+  test("hosted-era cached rows are not reused as local D3 results", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "unified-jev-run-isolation-"));
+    directories.push(directory);
+    const cache = await createJevPairCache(join(directory, "cache"));
+    const context = createTestApp({
+      dataDir: join(directory, "data"),
+      configPath: join(directory, "config.json"),
+      fileOps: createFileOps(),
+      jevPairCache: cache,
+      bggClient: {
+        getGame: () => Promise.reject(new Error("Run preparation must not hydrate BGG")),
+      } as never,
+    });
+    let providerCalls = 0;
+    try {
+      const collection = await context.storageService.loadCollection();
+      collection.axes = [axis()];
+      collection.games = [
+        game("candidate-target", null, "owned"),
+        game("rated-low", 2, "owned"),
+        game("rated-high", 8, "owned"),
+        game("previous-reference", 6, "previously-owned"),
+      ];
+      collection.semanticRedundancy.settings = {
+        ...collection.semanticRedundancy.settings,
+        enabled: true,
+        cachedOwnerNoteUse: false,
+        weights: { factual: 1, description: 1, ownerNote: 0 },
+      };
+      await context.storageService.saveCollection(collection);
+      await context.storageService.savePredictionSettings({
+        ...(await context.storageService.loadPredictionSettings()),
+        stageThresholds: [1, 2, 3],
+      });
+      await context.storageService.saveRedundancySettings({
+        ...(await context.storageService.loadRedundancySettings()),
+        enabled: true,
+        stage: "integrated",
+        similarityThreshold: 0,
+        minNeighbors: 1,
+        expectedNeighbors: 2,
+        maxPenalty: 1,
+        componentWeights: { binary: 1, continuous: 3 },
+      });
+      await context.storageService.hydrateSourceVector?.();
+
+      const worker = createJevRunWorker({
+        storageService: context.storageService,
+        predictionService: context.predictionService,
+        cache,
+        fetch: async () => {
+          providerCalls++;
+          return await Promise.resolve(providerResponse());
+        },
+      });
+      if (!worker) throw new Error("Expected the production run worker");
+      const controller = composeJevRunController({
+        storageService: context.storageService,
+        predictionService: context.predictionService,
+        unifiedScoringService: context.unifiedScoringService,
+        gameService: context.gameService,
+        cache,
+        runService: worker,
+      });
+      if (!controller) throw new Error("Expected the production run controller");
+
+      const preview = await controller.preview();
+      expect(preview.status).toBe(200);
+      if (preview.status !== 200 || "scope" in preview.body)
+        throw new Error("Collection run preview unavailable");
+      expect(preview.body.pairCount).toBe(4);
+
+      // Persist a pair judgment carrying the retired hosted-Jev contract identity.
+      const retiredHostedIdentity = {
+        ...JEV_JUDGMENT_CONTRACT,
+        modelId: "jev-1.13.0",
+        requestSchemaVersion: "typesafe-systemone-game-pair-v1",
+      };
+      const staleSources = [collection.games[0], collection.games[1]];
+      if (!staleSources[0] || !staleSources[1]) throw new Error("Run source fixture missing");
+      const [staleA, staleB] = staleSources.sort((left, right) => left.id.localeCompare(right.id));
+      const staleRow: JevPairJudgment = {
+        collectionId: collection.id,
+        gameAId: staleA.id,
+        gameBId: staleB.id,
+        signal: "C",
+        dependencyKind: "C_ONLY",
+        value: 0.25,
+        confidence: 1,
+        ...retiredHostedIdentity,
+        completedAt: observedAt,
+        dependencies: buildJevPairDependencies(
+          "C_ONLY",
+          {
+            gameId: staleA.id,
+            name: staleA.name,
+            description: staleA.bggData?.description ?? undefined,
+          },
+          {
+            gameId: staleB.id,
+            name: staleB.name,
+            description: staleB.bggData?.description ?? undefined,
+          },
+        ),
+      };
+      cache.upsert(staleRow);
+
+      const start = await controller.start({
+        requestId: preview.body.requestId,
+        precondition: preview.body.precondition,
+        noteTransmissionAuthorized: false,
+      });
+      expect(start.status).toBe(200);
+      if (start.status !== 200) throw new Error("Collection run did not start");
+      const progress = await waitUntilFinished(cache, start.body.runId);
+      expect(progress.pairCount).toBe(4);
+      // The retired-identity row fails current-contract read proof: every pair is a miss.
+      expect(progress.cacheHits).toBe(0);
+      expect(providerCalls).toBe(4);
+    } finally {
       cache.close();
     }
   });

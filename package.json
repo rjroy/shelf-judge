@@ -18,6 +18,7 @@
     "format:check": "prettier --check .",
     "test": "bun test",
     "smoke:analyst-provider": "bun packages/daemon/tests/analyst-provider-smoke.ts",
+    "smoke:jev-d3": "bun packages/daemon/tests/jev-d3-smoke.ts",
     "build": "bun run --filter @shelf-judge/web build",
     "test:browser:install": "bun run --cwd packages/web test:browser:install",
     "typecheck:browser": "bun run --cwd packages/web typecheck:browser",

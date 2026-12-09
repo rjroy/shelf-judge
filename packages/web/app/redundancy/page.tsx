@@ -92,7 +92,7 @@ const stopReasonCopy: Record<string, string> = {
   "application-deadline":
     "The application stopped the run when its selected maximum duration elapsed. Results may be partial.",
   "provider-limit":
-    "Stopped at the previous application attempt limit. This does not mean TypeSafe rate-limited the run.",
+    "Stopped at the previous application attempt limit. This does not mean Ollama rate-limited the run.",
   "provider-rate-limited": "The provider rate-limited requests. Results may be partial.",
   "provider-unconfigured": "No provider key was available for remaining comparisons.",
 };

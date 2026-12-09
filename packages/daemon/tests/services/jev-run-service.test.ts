@@ -448,7 +448,6 @@ describe("JevRunService attempt barriers", () => {
       createGateway: (admitAndDispatch, providerBudget) => {
         gatewayConstructions++;
         return createJevGateway({
-          apiKey: "fake-test-key",
           maxRequests: providerBudget.maxProviderAttempts,
           maxReportedTokens: providerBudget.reportedTokenStopThreshold,
           wait: async () => {},
@@ -510,7 +509,6 @@ describe("JevRunService attempt barriers", () => {
       readCurrent: () => fixtureData.sourceAdapter.readCurrent(),
       createGateway: (admitAndDispatch) =>
         createJevGateway({
-          apiKey: "fake-test-key",
           maxRequests: 2,
           wait: async () => {},
           admitAndDispatch,
@@ -589,7 +587,6 @@ describe("JevRunService attempt barriers", () => {
       readCurrent: () => fixtureData.sourceAdapter.readCurrent(),
       createGateway: (admitAndDispatch, budget) =>
         createJevGateway({
-          apiKey: "fake-test-key",
           maxRequests: budget.maxProviderAttempts,
           maxReportedTokens: budget.reportedTokenStopThreshold,
           wait: async () => {},
@@ -646,7 +643,6 @@ describe("JevRunService attempt barriers", () => {
       readCurrent: () => fixtureData.sourceAdapter.readCurrent(),
       createGateway: (admitAndDispatch, budget) =>
         createJevGateway({
-          apiKey: "fake-test-key",
           maxRequests: budget.maxProviderAttempts,
           maxReportedTokens: budget.reportedTokenStopThreshold,
           admitAndDispatch,
@@ -1203,7 +1199,7 @@ describe("JevRunService attempt barriers", () => {
     expect(progress.at(-1)).toMatchObject({ runId: canceled.runId, state: "interrupted" });
   });
 
-  test("not-configured is terminal instead of failing every remaining pair", async () => {
+  test("unavailable local model surfaces pair-local failures without a provider stop reason", async () => {
     const { cache } = cacheFake();
     const fixtureData = await unifiedFixture(["a", "b", "c"], cache);
     let transportCalls = 0;
@@ -1214,28 +1210,26 @@ describe("JevRunService attempt barriers", () => {
       readCurrent: () => fixtureData.sourceAdapter.readCurrent(),
       createGateway: (admitAndDispatch, budget) =>
         createJevGateway({
-          apiKey: "",
           maxRequests: budget.maxProviderAttempts,
           maxReportedTokens: budget.reportedTokenStopThreshold,
           wait: async () => {},
           admitAndDispatch,
           fetch: () => {
             transportCalls++;
-            return Promise.resolve(new Response());
+            // Local model unavailable: connection-level failure, like Ollama not running.
+            return Promise.reject(new TypeError("fetch failed"));
           },
         }),
     });
 
     const progress = await runUnifiedForTest(service, fixtureData.preparation, false);
-    expect(progress.completedPairs).toBe(1);
-    expect(transportCalls).toBe(0);
+    expect(transportCalls).toBe(3);
     expect(progress).toMatchObject({
       state: "failed",
       pairCount: 3,
-      completedPairs: 1,
-      failedPairs: 1,
-      stopReason: "provider-unconfigured",
+      failedPairs: 3,
     });
+    expect(progress.stopReason).toBeUndefined();
   });
 
   test("ordinary gateway failures remain pair-local and have no provider stop reason", async () => {

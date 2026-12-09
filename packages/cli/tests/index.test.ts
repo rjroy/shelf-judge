@@ -162,7 +162,7 @@ describe("wishlist semantic run argument dispatch", () => {
     const preview = {
       requestId: "transport-request",
       precondition: "transport-token",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 0,
       pairCount: 0,

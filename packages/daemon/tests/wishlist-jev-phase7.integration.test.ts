@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   createInitialEntityMetadata,
   type Axis,
@@ -24,12 +24,6 @@ import { createFitnessService } from "../src/services/fitness-service.js";
 import { encodeWishlistBggMember } from "../src/services/jev-pair-identity.js";
 import { JEV_MODEL_ID } from "../src/services/jev/jev-gateway.js";
 import type { StorageService } from "../src/services/storage-service.js";
-
-const priorApiKey = process.env.TYPESAFE_API_KEY;
-afterEach(() => {
-  if (priorApiKey === undefined) delete process.env.TYPESAFE_API_KEY;
-  else process.env.TYPESAFE_API_KEY = priorApiKey;
-});
 
 const observedAt = "2026-09-30T12:00:00.000Z";
 const ownerNoteSentinel = "phase7-private-owner-note-sentinel";
@@ -245,8 +239,6 @@ describe("wishlist Jev phase 7 durable integration", () => {
     const directory = await mkdtemp(join(tmpdir(), "wishlist-jev-phase7-durable-"));
     let cache = await createJevPairCache(directory);
     const fileOps = createFileOps();
-    const oldKey = process.env.TYPESAFE_API_KEY;
-    process.env.TYPESAFE_API_KEY = "phase7-fake-key";
     let providerRequests = 0;
     let activeRequests = 0;
     let maxActiveRequests = 0;
@@ -497,8 +489,6 @@ describe("wishlist Jev phase 7 durable integration", () => {
     } finally {
       cache.close();
       await rm(directory, { recursive: true, force: true });
-      if (oldKey === undefined) delete process.env.TYPESAFE_API_KEY;
-      else process.env.TYPESAFE_API_KEY = oldKey;
     }
   });
 
@@ -506,8 +496,6 @@ describe("wishlist Jev phase 7 durable integration", () => {
     const directory = await mkdtemp(join(tmpdir(), "wishlist-jev-phase7-fences-"));
     const cache = await createJevPairCache(directory);
     const fileOps = createFileOps();
-    const oldKey = process.env.TYPESAFE_API_KEY;
-    process.env.TYPESAFE_API_KEY = "phase7-fake-key";
     const storage = createStorageService({
       dataDir: directory,
       configPath: join(directory, "config.json"),
@@ -712,8 +700,6 @@ describe("wishlist Jev phase 7 durable integration", () => {
       if (providerGate) releaseProvider();
       cache.close();
       await rm(directory, { recursive: true, force: true });
-      if (oldKey === undefined) delete process.env.TYPESAFE_API_KEY;
-      else process.env.TYPESAFE_API_KEY = oldKey;
     }
   });
 });
