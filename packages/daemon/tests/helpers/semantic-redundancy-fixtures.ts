@@ -54,7 +54,7 @@ export function emptySemanticManifestFixture(
     sourceIdentity,
     scoringVersion: 1,
     signalScope: "description-only" as const,
-    providerId: "typesafe",
+    providerId: "ollama",
     modelId: "jev-pinned",
     rubricVersion: 1,
     budget: { maxRequests: 0, maxTokens: 0, maxDurationMs: 60_000 },

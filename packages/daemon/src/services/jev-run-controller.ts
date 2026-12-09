@@ -479,7 +479,7 @@ export class JevRunController {
       body: {
         requestId,
         precondition,
-        provider: "TypeSafe",
+        provider: "Ollama",
         modelId: JEV_MODEL_ID,
         eligibleGameCount: scope.eligibleGameIds.length,
         pairCount: scope.totalEligiblePairs,
@@ -581,7 +581,7 @@ export class JevRunController {
       body: {
         requestId,
         precondition,
-        provider: "TypeSafe",
+        provider: "Ollama",
         modelId: JEV_MODEL_ID,
         eligibleGameCount: wishlist.disclosure.eligibleCandidateCount,
         pairCount: wishlist.disclosure.comparisonPairCount,

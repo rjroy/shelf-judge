@@ -117,7 +117,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     const preview = {
       requestId: "request-1",
       precondition: "opaque-token",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 4,
       pairCount: 6,
@@ -167,7 +167,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     }
     expect(output).toContain("Run accepted");
     expect(outputEvents[0]).toContain("1,000 provider attempts");
-    expect(outputEvents[0]).toContain("Provider/model: TypeSafe / model-safe");
+    expect(outputEvents[0]).toContain("Provider/model: Ollama / model-safe");
     expect(outputEvents[0]).toContain("Pairs with descriptions: 6; pairs with notes: 2");
     expect(requestedPaths).toEqual([
       "/api/redundancy/semantic/run-preview?maxProviderAttempts=1000&reportedTokenStopThreshold=2000000&maxRunDurationMs=1800000",
@@ -179,7 +179,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     expect(outputEvents[0]).toContain("Application stop limits");
     expect(outputEvents[0]).toContain("2,000,000 tokens");
     expect(outputEvents[0]).not.toMatch(/retention/i);
-    expect(outputEvents[0]).not.toContain("TypeSafe's default retention duration is unspecified");
+    expect(outputEvents[0]).not.toContain("Ollama's default retention duration is unspecified");
     expect(outputEvents[0]).not.toContain("do not promise provider-side erasure");
     // The preview is the only GET made; the mock has no manifest or page route.
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
@@ -195,7 +195,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     const preview = {
       requestId: "request-c",
       precondition: "token-c",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 2,
       pairCount: 1,
@@ -244,7 +244,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     const preview = {
       requestId: "request-budget",
       precondition: "token-budget",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 4,
       pairCount: 6,
@@ -342,7 +342,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     const preview = {
       requestId: "request-x",
       precondition: "token-x",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 200,
       pairCount: 19_900,
@@ -393,7 +393,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     const wishlistPreview = {
       requestId: "wishlist-request",
       precondition: "wishlist-token",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 0,
       pairCount: 0,
@@ -469,11 +469,11 @@ describe("semantic redundancy CLI consent boundary", () => {
       "Eligible owned games: 2; comparison pairs: 6; valid C_ONLY cache hits: 2; sendable pairs: 3",
     );
     expect(consoleOutput[0]).toContain("descriptions only");
-    expect(consoleOutput[0]).toContain("Provider/model: TypeSafe / model-safe");
+    expect(consoleOutput[0]).toContain("Provider/model: Ollama / model-safe");
     expect(consoleOutput[0]).toContain("Application stop limits");
     expect(consoleOutput[0]).not.toContain("authorize-notes");
     expect(consoleOutput[0]).not.toMatch(/retention/i);
-    expect(consoleOutput[0]).not.toContain("TypeSafe's default retention duration is unspecified");
+    expect(consoleOutput[0]).not.toContain("Ollama's default retention duration is unspecified");
     expect(calls[1]?.body).toEqual({
       requestId: "wishlist-request",
       precondition: "wishlist-token",
@@ -488,7 +488,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     const preview = {
       requestId: "selected-request",
       precondition: "selected-token",
-      provider: "TypeSafe",
+      provider: "Ollama",
       modelId: "model-safe",
       eligibleGameCount: 0,
       pairCount: 0,
@@ -618,7 +618,7 @@ describe("semantic redundancy CLI consent boundary", () => {
               data: {
                 requestId: "stale-request",
                 precondition: "old-token",
-                provider: "TypeSafe",
+                provider: "Ollama",
                 modelId: "model-safe",
                 eligibleGameCount: 0,
                 pairCount: 0,
@@ -717,7 +717,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     expect(progress).toContain("Historical saved progress");
     expect(progress).toContain("Run scope: wishlist");
     expect(progress).toContain("legacy local budget limit");
-    expect(progress).toContain("does not establish that TypeSafe rate-limited");
+    expect(progress).toContain("does not establish that Ollama rate-limited");
     expect(progress).not.toContain("game/");
     expect(await redundancySemanticActiveRun(client, [], { json: false })).toBe(
       "Active Run: live-run",
@@ -902,7 +902,7 @@ describe("semantic redundancy CLI consent boundary", () => {
     {
       stopReason: "application-attempt-limit",
       message: "application provider-attempt limit",
-      excludes: "TypeSafe rate-limited",
+      excludes: "Ollama rate-limited",
     },
     {
       stopReason: "application-token-threshold",
