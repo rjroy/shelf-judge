@@ -66,6 +66,7 @@ export default function AxesPage() {
   const [repairConfiguration, setRepairConfiguration] = useState<ConfigurationDraft>({});
   const [repairCurve, setRepairCurve] = useState<CurveState>(DEFAULT_CURVE);
   const [showCreate, setShowCreate] = useState(false);
+  const mainScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void loadData();
@@ -283,9 +284,13 @@ export default function AxesPage() {
       <div className="topbar">
         <div className="topbar-title">Rating Axes</div>
         <button
+          type="button"
           className="btn btn-primary"
+          aria-expanded={showCreate}
           onClick={() => {
             clearFormError("create");
+            // The topbar stays visible while the form opens at the top of the list.
+            if (!showCreate) mainScrollRef.current?.scrollTo({ top: 0 });
             setShowCreate(!showCreate);
           }}
         >
@@ -293,7 +298,7 @@ export default function AxesPage() {
         </button>
       </div>
 
-      <div className="main-scroll">
+      <div className="main-scroll" ref={mainScrollRef}>
         <div className="axes-content">
           {error && <div className="error-banner">{error}</div>}
 
