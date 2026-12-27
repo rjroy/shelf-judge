@@ -12,12 +12,12 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {
-  GameWithPurchaseUtilization,
-  Axis,
-  TournamentGameStatsDisplay,
-  NicheTagFilter,
-  ShelfCapacityResult,
-} from "@shelf-judge/shared";
+  CollectionSnapshotTableData,
+  CollectionTableAxis,
+  CollectionTableGame,
+  CollectionTableNichePosition,
+  CollectionTableTournamentStats,
+} from "@/lib/collection-snapshot-projection";
 import { NicheIgnoreButton, NicheRestoreButton } from "@/components/niche-ignore-button";
 import { CapacityIndicator } from "@/components/capacity-indicator";
 import { scoreRangeClass } from "@/lib/score-utils";
@@ -193,24 +193,9 @@ function preserveCollectionScrollPosition(event: ReactMouseEvent<HTMLAnchorEleme
   );
 }
 
-interface CollectionTableProps {
-  games: GameWithPurchaseUtilization[];
-  ownerNotePresence: Record<string, boolean>;
-  predictedGames: GameWithPurchaseUtilization[] | null;
-  nicheGames: GameWithPurchaseUtilization[] | null;
-  axes: Axis[];
-  tournamentStats: Record<string, TournamentGameStatsDisplay>;
-  hasTournamentData: boolean;
-  totalGames: number;
-  ratedCount: number;
-  avgFitness: number | null;
-  predictedCount: number;
-  ignoredTags: NicheTagFilter[];
-  isIntegratedRedundancy: boolean;
-  previouslyOwnedCount: number;
+interface CollectionTableProps extends CollectionSnapshotTableData {
   showPreviouslyOwned: boolean;
   dimensionStatus: "all" | "with" | "missing";
-  capacity: ShelfCapacityResult | null;
   collectionContext?: string;
   collectionOrigin?: string;
   collectionReturnAttempt: boolean;
@@ -234,7 +219,7 @@ export function CollectionTable({
   games,
   ownerNotePresence,
   predictedGames,
-  nicheGames,
+  nichesAvailable,
   axes,
   tournamentStats,
   hasTournamentData,
@@ -372,21 +357,7 @@ export function CollectionTable({
     predictedCount,
     isIntegratedRedundancy,
   );
-  const baseGames = usePredictions && predictedGames ? predictedGames : games;
-
-  // When niches toggle is on, merge nichePosition data from nicheGames onto active games
-  const activeGames = useMemo(() => {
-    if (!nichesOn || !nicheGames) return baseGames;
-    const nicheMap = new Map(
-      nicheGames.flatMap((game) =>
-        game.nichePosition ? [[game.game.id, game.nichePosition] as const] : [],
-      ),
-    );
-    return baseGames.map((g) => {
-      const np = nicheMap.get(g.game.id);
-      return np ? { ...g, nichePosition: np } : g;
-    });
-  }, [baseGames, nichesOn, nicheGames]);
+  const activeGames = usePredictions && predictedGames ? predictedGames : games;
 
   const hasBggData = activeGames.some((g) => g.game.bggData !== null);
   const sortFields = useMemo(
@@ -437,7 +408,7 @@ export function CollectionTable({
               scope: { showPreviouslyOwned, dimensionStatus },
               availableSortFields: restoredSortFields,
               predictionSourceAvailable: predictedGames !== null,
-              nicheSourceAvailable: nicheGames !== null,
+              nicheSourceAvailable: nichesAvailable,
               effectivePredictionsOn: effectivePredictions,
               collectionEmpty: games.length === 0,
             })
@@ -515,7 +486,7 @@ export function CollectionTable({
     hasTournamentData,
     isIntegratedRedundancy,
     dimensionStatus,
-    nicheGames,
+    nichesAvailable,
     predictedCount,
     predictedGames,
     showPreviouslyOwned,
@@ -727,7 +698,11 @@ export function CollectionTable({
     if (!nicheViewMode || !nichesOn) return [];
     const groupMap = new Map<
       string,
-      { type: string; name: string; games: GameWithPurchaseUtilization[] }
+      {
+        type: CollectionTableNichePosition["niches"][number]["type"];
+        name: string;
+        games: CollectionTableGame[];
+      }
     >();
 
     for (const gws of filtered) {
@@ -1195,7 +1170,7 @@ export function CollectionTable({
         )}
 
         {/* Show Niches toggle (REQ-NICHE-22) */}
-        {nicheGames && (
+        {nichesAvailable && (
           <>
             <div className="stat-block">
               <button
@@ -1341,7 +1316,7 @@ export function CollectionTable({
                       </span>
                     </button>
                     <NicheIgnoreButton
-                      type={group.type as NicheTagFilter["type"]}
+                      type={group.type}
                       name={group.name}
                       onCommittedMutation={onCommittedMutation}
                     />
@@ -1456,15 +1431,15 @@ export function CollectionTable({
 // ---------------------------------------------------------------------------
 
 interface GameRowProps {
-  gws: GameWithPurchaseUtilization;
+  gws: CollectionTableGame;
   rank: number | null;
   sortField: string;
-  tournamentStats: Record<string, TournamentGameStatsDisplay>;
-  axisMap: Map<string, Axis>;
-  axes: Axis[];
+  tournamentStats: CollectionTableTournamentStats;
+  axisMap: Map<string, CollectionTableAxis>;
+  axes: CollectionTableAxis[];
   isAxisSort: boolean;
   showConfidence: boolean;
-  nicheSummary?: import("@shelf-judge/shared").NichePosition | null;
+  nicheSummary?: CollectionTableNichePosition | null;
   nicheHighlight?: "champion";
   isIntegratedRedundancy: boolean;
   href: string;
@@ -1495,9 +1470,8 @@ function GameRow({
   const isUtilizationSort =
     sortField === "valueRemaining" || sortField === "estimatedAdditionalPlays";
 
-  const ratedAxisIds = Object.keys(game.ratings);
-  const ratedAxisNames = ratedAxisIds
-    .map((id) => axisMap.get(id)?.name)
+  const ratedAxisNames = Object.keys(game.ratings)
+    .map((id) => (game.ratings[id] === null ? undefined : axisMap.get(id)?.name))
     .filter((name): name is string => name !== undefined);
   const visibleAxes = ratedAxisNames.slice(0, 3);
   const extraCount = ratedAxisNames.length - visibleAxes.length;
@@ -1657,8 +1631,8 @@ function AxisSortAltScores({
   gws,
   tournamentStats,
 }: {
-  gws: GameWithPurchaseUtilization;
-  tournamentStats: Record<string, TournamentGameStatsDisplay>;
+  gws: CollectionTableGame;
+  tournamentStats: CollectionTableTournamentStats;
 }) {
   const { game, score } = gws;
   const eloStats = tournamentStats[game.id];

@@ -3,29 +3,37 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { CollectionSnapshotSchema, type CollectionSnapshot } from "@shelf-judge/shared";
 import {
   createCollectionSnapshotClient,
+  type CollectionSnapshotClientOptions,
   type SnapshotStore,
 } from "@/lib/collection-snapshot-client";
 
+const emptySnapshot = {
+  collectionId: "collection-a",
+  serverId: "server-a",
+  status: "complete",
+  unavailableFeatures: [],
+  axes: [],
+  ignoredTags: [],
+  redundancyMode: "off",
+  games: [],
+  nichePositions: { availability: "available", positions: [] },
+  capacity: { availability: "available", result: null },
+  counts: { total: 0, rated: 0, predicted: 0, unavailablePredictions: 0 },
+  averageScore: null,
+};
+
 function fixture(overrides: Partial<CollectionSnapshot> = {}): CollectionSnapshot {
   return CollectionSnapshotSchema.parse({
-    representationVersion: 1,
-    collectionId: "collection-a",
-    serverId: "server-a",
-    status: "complete",
-    unavailableFeatures: [],
-    axes: [],
-    ignoredTags: [],
-    redundancyMode: "off",
-    games: [],
-    nichePositions: { availability: "available", positions: [] },
-    capacity: { availability: "available", result: null },
-    counts: { total: 0, rated: 0, predicted: 0, unavailablePredictions: 0 },
-    averageScore: null,
+    ...emptySnapshot,
+    representationVersion: 2,
     ...overrides,
   });
 }
 
-function harness(fetcher: typeof fetch, store?: SnapshotStore) {
+function harness(
+  fetcher: NonNullable<CollectionSnapshotClientOptions["fetch"]>,
+  store?: SnapshotStore,
+) {
   const writes: unknown[] = [];
   const deletes: number[] = [];
   const memory: SnapshotStore = store ?? {
@@ -115,6 +123,50 @@ describe("collection snapshot client", () => {
     }, store);
     expect((await client.load()).snapshot).toEqual(snap);
     expect(requested?.get("If-None-Match")).toBe('"v1"');
+  });
+
+  test("ignores a persisted v1 snapshot and fetches and caches the v2 body", async () => {
+    const oldEtag = '"snapshot-v1"';
+    const newEtag = '"snapshot-v2"';
+    // Simulate IndexedDB returning raw records written by the previous browser build.
+    const oldSnapshot = { ...emptySnapshot, representationVersion: 1 };
+    const newSnapshot = { ...emptySnapshot, representationVersion: 2 };
+    const validators: Array<string | null> = [];
+    let stored: unknown = { snapshot: oldSnapshot, etag: oldEtag };
+    const { client } = harness(
+      async (_input, init) => {
+        const validator = new Headers(init?.headers).get("If-None-Match");
+        validators.push(validator);
+        if (validator === oldEtag || validator === newEtag) {
+          return new Response(null, { status: 304, headers: { ETag: validator } });
+        }
+        return Response.json(newSnapshot, { headers: { ETag: newEtag } });
+      },
+      {
+        async read() {
+          return stored;
+        },
+        async replace(record) {
+          stored = record;
+        },
+        async clear() {
+          stored = null;
+        },
+      },
+    );
+
+    const result = await client.load();
+    expect(validators).toEqual([null]);
+    expect(result).toMatchObject({ snapshot: newSnapshot, source: "network", etag: newEtag });
+    expect(stored).toEqual({ snapshot: newSnapshot, etag: newEtag });
+
+    const revalidated = await client.load();
+    expect(validators).toEqual([null, newEtag]);
+    expect(revalidated).toMatchObject({
+      snapshot: newSnapshot,
+      source: "not-modified",
+      etag: newEtag,
+    });
   });
 
   test("reads and validates a persisted snapshot exactly once", async () => {

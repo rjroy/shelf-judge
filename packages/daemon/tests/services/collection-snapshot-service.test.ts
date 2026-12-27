@@ -4,7 +4,6 @@ import type {
   Collection,
   CollectionSnapshot,
   DurableGame,
-  FitnessResult,
   Game,
   GameWithScore,
   NicheSettings,
@@ -17,6 +16,7 @@ import { createSourceVectorService } from "../../src/services/source-vector.js";
 import { buildJevPredictionCaptureIdentity } from "../../src/services/jev-prediction-capture-identity.js";
 import { canonicalSha256 } from "../../src/services/profile-source-coordinator.js";
 import {
+  CollectionSnapshotSchema,
   createInitialEntityMetadata,
   createInitialSemanticRedundancyStateV10,
 } from "@shelf-judge/shared";
@@ -46,6 +46,10 @@ import {
   projectGameWithScore,
   projectProfileCollectionSource,
 } from "../../src/services/game-projection.js";
+import {
+  tableNichePosition,
+  tableVariant,
+} from "../../../shared/tests/collection-snapshot-fixtures.js";
 
 type GameWithNote = Game & {
   ownerNote:
@@ -53,22 +57,6 @@ type GameWithNote = Game & {
     | { state: "cleared"; version: number; updatedAt: string }
     | { state: "present"; version: number; updatedAt: string; text: string };
 };
-
-function scoreWithSimilarityDefault(score: FitnessResult | null):
-  | (FitnessResult & {
-      redundancySimilarityInfo: NonNullable<FitnessResult["redundancySimilarityInfo"]>;
-    })
-  | null {
-  return score === null
-    ? null
-    : {
-        ...score,
-        redundancySimilarityInfo: score.redundancySimilarityInfo ?? {
-          status: "disabled",
-          generationId: null,
-        },
-      };
-}
 
 function setup(
   options: {
@@ -587,7 +575,7 @@ describe("CollectionSnapshotService", () => {
         (row) =>
           row.game.ownership === "previously-owned" ||
           row.ordinary.score === null ||
-          row.ordinary.score.redundancySimilarityInfo?.status === "not-ready",
+          row.redundancySimilarityInfo.status === "not-ready",
       ),
     ).toBe(true);
     expect(
@@ -654,12 +642,6 @@ describe("CollectionSnapshotService", () => {
     for (const row of built.snapshot.games) {
       expect(row.redundancySimilarityInfo.status).not.toBe("ready");
       expect(row.redundancySimilarityInfo.generationId).toBeNull();
-      expect(row.ordinary.score?.redundancySimilarityInfo?.status).not.toBe("ready");
-      expect(row.ordinary.score?.redundancySimilarityInfo?.generationId ?? null).toBeNull();
-      if (row.predicted.availability === "available") {
-        expect(row.predicted.score?.redundancySimilarityInfo?.status).not.toBe("ready");
-        expect(row.predicted.score?.redundancySimilarityInfo?.generationId ?? null).toBeNull();
-      }
     }
     expect(JSON.stringify(built.snapshot)).not.toContain("unfenced-generation");
   });
@@ -678,7 +660,7 @@ describe("CollectionSnapshotService", () => {
     const entry = listed.find(({ game }) => game.id === "ref-1")!;
     expect(snapshot.status).toBe("complete");
     expect(JSON.stringify(snapshot)).not.toMatch(/semanticRedundancy|pairOutcomes|"ownerNote"/);
-    expect(row.ordinary.score?.redundancySimilarityInfo).toEqual({
+    expect(row.redundancySimilarityInfo).toEqual({
       status: "not-ready",
       generationId: null,
     });
@@ -706,7 +688,8 @@ describe("CollectionSnapshotService", () => {
       );
       const response = await fixture.snapshotRoute.request("/collection/snapshot");
       expect(response.status).toBe(200);
-      const snapshot = (await response.json()) as CollectionSnapshot;
+      const snapshot = CollectionSnapshotSchema.parse(await response.json());
+      expect(snapshot).toMatchObject({ representationVersion: 2 });
       expect(snapshot.status).toBe("complete");
       expect(snapshot.counts.total).toBe(fixture.collection.games.length);
       expect(snapshot.counts.unavailablePredictions).toBe(0);
@@ -758,28 +741,32 @@ describe("CollectionSnapshotService", () => {
       ).toBeGreaterThan(0);
       for (const legacy of ordinaryLegacy) {
         const row = byId.get(legacy.game.id);
-        expect(row?.ordinary.score).toEqual(scoreWithSimilarityDefault(legacy.score));
-        expect(row?.ordinary.displayScore).toEqual(legacy.displayScore);
-        expect(row?.ordinary.purchaseUtilization).toEqual(legacy.purchaseUtilization);
+        expect<unknown>(row?.ordinary).toStrictEqual(tableVariant(legacy));
       }
       for (const legacy of predictedLegacy) {
         const row = byId.get(legacy.game.id);
-        expect(row?.predicted.availability).toBe("available");
-        if (row?.predicted.availability !== "available") continue;
-        expect(row.predicted.score).toEqual(scoreWithSimilarityDefault(legacy.score));
-        expect(row.predicted.displayScore).toEqual(legacy.displayScore);
-        expect(row.predicted.purchaseUtilization).toEqual(legacy.purchaseUtilization);
+        expect<unknown>(row?.predicted).toStrictEqual({
+          availability: "available",
+          ...tableVariant(legacy),
+        });
+        const ordinary = ordinaryLegacy.find((entry) => entry.game.id === legacy.game.id);
+        expect(row?.redundancySimilarityInfo).toEqual(
+          legacy.score?.redundancySimilarityInfo ??
+            ordinary?.score?.redundancySimilarityInfo ?? {
+              status: mode.enabled ? "factual" : "disabled",
+              generationId: null,
+            },
+        );
       }
       const nicheById = new Map(
         snapshot.nichePositions.availability === "available"
           ? snapshot.nichePositions.positions.map((entry) => [entry.gameId, entry.position])
           : [],
       );
-      for (const legacy of ordinaryLegacy) {
-        expect(nicheById.get(legacy.game.id) ?? null).toEqual(legacy.nichePosition ?? null);
-      }
-      for (const legacy of predictedLegacy) {
-        expect(nicheById.get(legacy.game.id) ?? null).toEqual(legacy.nichePosition ?? null);
+      for (const legacy of [...ordinaryLegacy, ...predictedLegacy]) {
+        expect<unknown>(nicheById.get(legacy.game.id) ?? null).toStrictEqual(
+          legacy.nichePosition ? tableNichePosition(legacy.nichePosition) : null,
+        );
       }
       expect(nicheById.has("retired")).toBe(false);
       expect(snapshot.games.find((row) => row.game.id === "retired")?.game.ownership).toBe(
@@ -856,6 +843,173 @@ describe("CollectionSnapshotService", () => {
         expect(snapshot.capacity.result).toEqual(await fixture.capacityService.computeCapacity());
       }
     }
+  });
+
+  test("compact wire rows retain table values without detailed scoring, purchase or niche data", async () => {
+    const fixture = parityFixture("integrated", true);
+    fixture.collection.axes.push({
+      id: "duration",
+      name: "Duration",
+      description: null,
+      weight: 50,
+      enabled: true,
+      source: "derived",
+      derivedField: "playingTime",
+      configuration: { maximumScoringTime: 240 },
+      createdAt: fixture.collection.createdAt,
+      updatedAt: fixture.collection.updatedAt,
+    });
+    const response = await fixture.snapshotRoute.request("/collection/snapshot");
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    const raw: unknown = JSON.parse(body);
+    const snapshot = CollectionSnapshotSchema.parse(raw);
+    expect(snapshot.status).toBe("complete");
+
+    for (const includePredicted of [false, true]) {
+      const fullList = fixture.purchaseUtilizationService.enrichGames(
+        await fixture.displayedService.listGames({ includePredicted, includeNiches: true }),
+        fixture.collection.entertainmentBenchmark,
+        "list",
+      );
+      expect(
+        fullList.some(({ score }) => (score?.redundancyAdjustment?.nicheNeighbors.length ?? 0) > 0),
+      ).toBe(true);
+      expect(
+        fullList.some(({ score }) =>
+          score?.breakdown.some(
+            (axis) =>
+              axis.axisId === "duration" &&
+              axis.effectiveRating !== null &&
+              axis.configurationSummary,
+          ),
+        ),
+      ).toBe(true);
+      if (includePredicted) {
+        expect(
+          fullList.some(({ score }) =>
+            score?.breakdown.some((axis) => (axis.referenceGames?.length ?? 0) > 0),
+          ),
+        ).toBe(true);
+      }
+      expect(
+        fullList.some(
+          ({ purchaseUtilization }) =>
+            purchaseUtilization.evidence.acquisition.state === "purchase",
+        ),
+      ).toBe(true);
+      expect(
+        fullList.some(({ nichePosition }) =>
+          nichePosition?.niches.some((niche) => niche.above.length + niche.below.length > 0),
+        ),
+      ).toBe(true);
+
+      for (const entry of fullList) {
+        const row = snapshot.games.find(({ game }) => game.id === entry.game.id);
+        const variant = includePredicted
+          ? row?.predicted.availability === "available"
+            ? row.predicted
+            : null
+          : row?.ordinary;
+        if (!variant) throw new Error(`Expected a table variant for ${entry.game.id}`);
+        expect(variant).toMatchObject(tableVariant(entry));
+        if (snapshot.nichePositions.availability !== "available") {
+          throw new Error("Expected table niche positions");
+        }
+        const position = snapshot.nichePositions.positions.find(
+          ({ gameId }) => gameId === entry.game.id,
+        );
+        if (entry.nichePosition) {
+          expect(position?.position).toMatchObject(tableNichePosition(entry.nichePosition));
+        } else {
+          expect(position).toBeUndefined();
+        }
+      }
+    }
+
+    const [detail] = fixture.purchaseUtilizationService.enrichGames(
+      await fixture.displayedService.listGames({
+        includePredicted: true,
+        includeNiches: true,
+        targetGameIds: ["ref-1"],
+      }),
+      fixture.collection.entertainmentBenchmark,
+      "detail",
+    );
+    expect(detail?.game.id).toBe("ref-1");
+    expect(
+      detail?.score?.breakdown.find(({ axisId }) => axisId === "duration")?.configurationSummary,
+    ).toBeTruthy();
+    expect(detail?.purchaseUtilization.evidence.acquisition.state).toBe("purchase");
+    expect(detail?.nichePosition?.niches[0]?.champion.gameId).toBeTruthy();
+
+    expect([
+      ...new Set(
+        body.match(
+          /"(?:configurationSummary|referenceGames|nicheNeighbors|evidence|assumptions|costPerRecordedPlay|champion|above|below)":/g,
+        ),
+      ),
+    ]).toEqual([]);
+  });
+
+  test("compact contract rejects detail keys inside otherwise valid wire rows", async () => {
+    const fixture = parityFixture("integrated", true);
+    const response = await fixture.snapshotRoute.request("/collection/snapshot");
+    expect(response.status).toBe(200);
+    const snapshot = CollectionSnapshotSchema.parse(await response.json());
+    const row = snapshot.games.find(({ ordinary }) => ordinary.score?.breakdown.length);
+    if (!row || snapshot.nichePositions.availability !== "available") {
+      throw new Error("Expected populated wire score and niche data");
+    }
+    const { ordinary } = row;
+    const { score, purchaseUtilization } = ordinary;
+    if (!score) throw new Error("Expected a scored row");
+    const nichePositions = snapshot.nichePositions;
+    const withOrdinary = (variant: unknown) => ({
+      ...snapshot,
+      games: snapshot.games.map((entry) => (entry === row ? { ...row, ordinary: variant } : entry)),
+    });
+    const detailPayloads = {
+      breakdown: withOrdinary({
+        ...ordinary,
+        score: {
+          ...score,
+          breakdown: score.breakdown.map((axis) => ({ ...axis, referenceGames: null })),
+        },
+      }),
+      nestedSimilarity: withOrdinary({
+        ...ordinary,
+        score: { ...score, redundancySimilarityInfo: row.redundancySimilarityInfo },
+      }),
+      utilization: withOrdinary({
+        ...ordinary,
+        purchaseUtilization: {
+          ...purchaseUtilization,
+          components: {
+            ...purchaseUtilization.components,
+            valueRemaining: {
+              ...purchaseUtilization.components.valueRemaining,
+              label: "Detail label",
+            },
+          },
+        },
+      }),
+      niches: {
+        ...snapshot,
+        nichePositions: {
+          ...nichePositions,
+          positions: nichePositions.positions.map(({ gameId, position }) => ({
+            gameId,
+            position: { niches: position.niches.map((niche) => ({ ...niche, above: [] })) },
+          })),
+        },
+      },
+    };
+    expect(nichePositions.positions.some(({ position }) => position.niches.length > 0)).toBe(true);
+    const acceptedDetail = Object.entries(detailPayloads)
+      .filter(([, payload]) => CollectionSnapshotSchema.safeParse(payload).success)
+      .map(([region]) => region);
+    expect(acceptedDetail).toEqual([]);
   });
 
   function gameWithPrivateNote(): GameWithNote {
@@ -1214,9 +1368,7 @@ describe("CollectionSnapshotService", () => {
     if (!firstRow || firstRow.ordinary.score === null) {
       throw new Error("Expected a scored snapshot row");
     }
-    expect(firstRow.redundancySimilarityInfo).toEqual(
-      firstRow.ordinary.score.redundancySimilarityInfo,
-    );
+    expect(firstRow.redundancySimilarityInfo).toEqual({ status: "disabled", generationId: null });
   });
 
   test("list, targeted detail, and snapshot preserve note-free similarity status with no neighbor", async () => {

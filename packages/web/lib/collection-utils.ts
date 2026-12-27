@@ -1,9 +1,9 @@
-import {
-  compareUnsignedDecimals,
-  type Axis,
-  type GameWithPurchaseUtilization,
-  type TournamentGameStatsDisplay,
-} from "@shelf-judge/shared";
+import { compareUnsignedDecimals } from "@shelf-judge/shared";
+import type {
+  CollectionTableAxis,
+  CollectionTableGame,
+  CollectionTableTournamentStats,
+} from "@/lib/collection-snapshot-projection";
 import { scoreRangeClass } from "@/lib/score-utils";
 import { relativeDate } from "@/lib/date-utils";
 
@@ -52,7 +52,7 @@ export const GROUP_LABELS: Record<SortGroup, string> = {
 export const GROUP_ORDER: SortGroup[] = ["score", "identity", "specs", "axes"];
 
 export function buildSortFields(
-  axes: Axis[],
+  axes: CollectionTableAxis[],
   hasTournamentData: boolean,
   hasBggData: boolean,
 ): SortFieldDef[] {
@@ -170,7 +170,7 @@ export function saveFilters(filters: FilterState): void {
 // ---------------------------------------------------------------------------
 
 export function matchesFilters(
-  gws: GameWithPurchaseUtilization,
+  gws: CollectionTableGame,
   filters: FilterState,
   ownerNotePresent = false,
 ): boolean {
@@ -209,15 +209,15 @@ export function matchesFilters(
 
 type SortValue = number | string | null;
 
-function getAxisEffectiveRating(gws: GameWithPurchaseUtilization, axisId: string): number | null {
+function getAxisEffectiveRating(gws: CollectionTableGame, axisId: string): number | null {
   return gws.score?.breakdown.find((entry) => entry.axisId === axisId)?.effectiveRating ?? null;
 }
 
 export function getSortValue(
-  gws: GameWithPurchaseUtilization,
+  gws: CollectionTableGame,
   field: string,
-  tournamentStats: Record<string, TournamentGameStatsDisplay>,
-  axes?: Axis[],
+  tournamentStats: CollectionTableTournamentStats,
+  axes?: CollectionTableAxis[],
 ): SortValue {
   const { game, score } = gws;
   switch (field) {
@@ -257,15 +257,15 @@ export function getSortValue(
   }
 }
 
-export function sortGames(
-  games: GameWithPurchaseUtilization[],
+export function sortGames<GameRow extends CollectionTableGame>(
+  games: GameRow[],
   field: string,
   direction: "asc" | "desc",
-  tournamentStats: Record<string, TournamentGameStatsDisplay>,
-  axes?: Axis[],
+  tournamentStats: CollectionTableTournamentStats,
+  axes?: CollectionTableAxis[],
 ): {
-  withValue: GameWithPurchaseUtilization[];
-  withoutValue: GameWithPurchaseUtilization[];
+  withValue: GameRow[];
+  withoutValue: GameRow[];
 } {
   if (field === "valueRemaining") {
     return sortByValueRemaining(games, direction);
@@ -274,8 +274,8 @@ export function sortGames(
     return sortByEstimatedAdditionalPlays(games, direction);
   }
 
-  const withValue: GameWithPurchaseUtilization[] = [];
-  const withoutValue: GameWithPurchaseUtilization[] = [];
+  const withValue: GameRow[] = [];
+  const withoutValue: GameRow[] = [];
 
   for (const g of games) {
     const v = getSortValue(g, field, tournamentStats, axes);
@@ -321,10 +321,7 @@ function compareCodePoints(left: string, right: string): number {
   }
 }
 
-function compareCollectionIdentity(
-  left: GameWithPurchaseUtilization,
-  right: GameWithPurchaseUtilization,
-): number {
+function compareCollectionIdentity(left: CollectionTableGame, right: CollectionTableGame): number {
   const nameOrder = compareCodePoints(
     left.game.name.normalize("NFC"),
     right.game.name.normalize("NFC"),
@@ -332,12 +329,12 @@ function compareCollectionIdentity(
   return nameOrder !== 0 ? nameOrder : compareCodePoints(left.game.id, right.game.id);
 }
 
-function sortByValueRemaining(
-  games: GameWithPurchaseUtilization[],
+function sortByValueRemaining<GameRow extends CollectionTableGame>(
+  games: GameRow[],
   direction: "asc" | "desc",
 ): {
-  withValue: GameWithPurchaseUtilization[];
-  withoutValue: GameWithPurchaseUtilization[];
+  withValue: GameRow[];
+  withoutValue: GameRow[];
 } {
   const withValue = games.filter(
     (game) => game.purchaseUtilization.sort.valueRemainingHundredths !== null,
@@ -358,12 +355,12 @@ function sortByValueRemaining(
   return { withValue, withoutValue };
 }
 
-function sortByEstimatedAdditionalPlays(
-  games: GameWithPurchaseUtilization[],
+function sortByEstimatedAdditionalPlays<GameRow extends CollectionTableGame>(
+  games: GameRow[],
   direction: "asc" | "desc",
 ): {
-  withValue: GameWithPurchaseUtilization[];
-  withoutValue: GameWithPurchaseUtilization[];
+  withValue: GameRow[];
+  withoutValue: GameRow[];
 } {
   const withValue = games.filter((game) => {
     const category = game.purchaseUtilization.sort.estimatedAdditionalPlays.category;
@@ -403,10 +400,10 @@ export interface ScoreDisplay {
 }
 
 export function getScoreDisplay(
-  gws: GameWithPurchaseUtilization,
+  gws: CollectionTableGame,
   field: string,
-  tournamentStats: Record<string, TournamentGameStatsDisplay>,
-  axes?: Axis[],
+  tournamentStats: CollectionTableTournamentStats,
+  axes?: CollectionTableAxis[],
 ): ScoreDisplay {
   const { game, score } = gws;
 
@@ -511,7 +508,11 @@ export function getScoreDisplay(
 // Separator label
 // ---------------------------------------------------------------------------
 
-export function getSeparatorLabel(field: string, count: number, axes: Axis[]): string | null {
+export function getSeparatorLabel(
+  field: string,
+  count: number,
+  axes: CollectionTableAxis[],
+): string | null {
   if (field === "name") return null;
   const n = `${count} game${count !== 1 ? "s" : ""}`;
   switch (field) {
@@ -556,7 +557,7 @@ export function getSeparatorLabel(field: string, count: number, axes: Axis[]): s
 // Score column header subtitle
 // ---------------------------------------------------------------------------
 
-export function getScoreSubtitle(field: string, axes: Axis[]): string {
+export function getScoreSubtitle(field: string, axes: CollectionTableAxis[]): string {
   switch (field) {
     case "fitness":
     case "name":

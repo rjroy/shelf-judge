@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Axis, Collection, Game, WishlistEntry } from "@shelf-judge/shared";
 import { createInitialEntityMetadata } from "@shelf-judge/shared";
 import { createFileOps } from "../../src/services/file-ops.js";
@@ -22,9 +24,16 @@ import { createCollectionMutationService } from "../../src/services/collection-m
 import { createSemanticRedundancyStateService } from "../../src/services/semantic-redundancy-state-service.js";
 import { createStorageService } from "../../src/services/storage-service.js";
 import { createFitnessService } from "../../src/services/fitness-service.js";
-import { createUnifiedScoringService } from "../../src/services/unified-scoring-service.js";
-import { advanceWishlistMutationGeneration } from "../../src/services/profile-source-coordinator.js";
-import { profileSourceCoordinatorFor } from "../../src/services/profile-source-coordinator.js";
+import { createGameService } from "../../src/services/game-service.js";
+import {
+  createUnifiedScoringService,
+  type UnifiedScoringService,
+} from "../../src/services/unified-scoring-service.js";
+import {
+  advanceWishlistMutationGeneration,
+  profileSourceCoordinatorFor,
+  wishlistMutationGenerationFor,
+} from "../../src/services/profile-source-coordinator.js";
 import { createVerifiedWishlistRefreshOverlay } from "../../src/services/staged-similarity-capture.js";
 import { createCollectionSnapshotCacheService } from "../../src/services/collection-snapshot-cache-service.js";
 
@@ -141,12 +150,265 @@ function game(id: string, rating?: number): Collection["games"][number] {
   };
 }
 
+const ordinaryRequest = { scope: "collection-all" } as const;
+const ordinaryOptions = { includeRedundancy: true };
+const ordinaryPair = { domain: "collection", gameAId: "rated-1", gameBId: "target" } as const;
+
+async function calculateOrdinary(service: UnifiedScoringService) {
+  const frame = await service.capture();
+  return service.calculate(frame, ordinaryRequest, ordinaryOptions);
+}
+
+async function seedOrdinaryCollection(directory: string, cache: JevPairCache) {
+  const storage = createStorageService({
+    dataDir: directory,
+    configPath: join(directory, "config.json"),
+    fileOps: createFileOps(),
+  });
+  const collection = await storage.loadCollection();
+  const target = { ...game("target"), playingTime: 30 };
+  const rated = game("rated-1", 2);
+  collection.axes = [axis()];
+  collection.games = [
+    target,
+    rated,
+    game("rated-2", 4),
+    game("rated-3", 6),
+    game("rated-4", 8),
+    game("rated-5", 10),
+    { ...game("range-only-90"), ownership: "previously-owned", playingTime: 90 },
+  ];
+  collection.semanticRedundancy.settings = {
+    ...collection.semanticRedundancy.settings,
+    enabled: true,
+    cachedOwnerNoteUse: false,
+    weights: { factual: 1, description: 1, ownerNote: 0 },
+  };
+  await storage.saveCollection(collection);
+  await storage.saveRedundancySettings({
+    ...(await storage.loadRedundancySettings()),
+    enabled: true,
+    componentWeights: { binary: 0, continuous: 1 },
+  });
+  await storage.hydrateSourceVector?.();
+  cache.upsert({
+    collectionId: collection.id,
+    gameAId: ordinaryPair.gameAId,
+    gameBId: ordinaryPair.gameBId,
+    signal: "C",
+    dependencyKind: "C_ONLY",
+    value: 0.25,
+    confidence: 1,
+    ...JEV_JUDGMENT_CONTRACT,
+    completedAt: observedAt,
+    dependencies: buildJevPairDependencies(
+      "C_ONLY",
+      { gameId: rated.id, name: rated.name, description: rated.bggData?.description ?? undefined },
+      {
+        gameId: target.id,
+        name: target.name,
+        description: target.bggData?.description ?? undefined,
+      },
+    ),
+  });
+  const fitnessService = createFitnessService();
+  const collectionMutationService = createCollectionMutationService({
+    storageService: storage,
+    jevPairCache: cache,
+  });
+  const gameService = createGameService({
+    storageService: storage,
+    collectionMutationService,
+    fitnessService,
+    now: () => observedAt,
+  });
+  return { storage, fitnessService, collectionMutationService, gameService };
+}
+
 describe("unified scoring storage composition", () => {
   let directory: string | null = null;
 
   afterEach(async () => {
     if (directory) await rm(directory, { recursive: true, force: true });
     directory = null;
+  });
+
+  for (const edit of ["rating", "dimensions"] as const) {
+    test(`ordinary collection reuses resolved comparisons after a real ${edit} edit`, async () => {
+      directory = await mkdtemp(join(tmpdir(), "unified-ordinary-edit-"));
+      const cache = await createJevPairCache(directory);
+      try {
+        const { storage, fitnessService, gameService } = await seedOrdinaryCollection(
+          directory,
+          cache,
+        );
+        const activation = { identity: "test-advisory", activatedAt: observedAt };
+        cache.setActivation(activation);
+        expect(cache.getActivation()).toEqual(activation);
+        const options = { storageService: storage, fitnessService, cache };
+        const work = { pointReads: 0, encodes: 0 };
+        const service = createUnifiedScoringService({
+          ...options,
+          preparedObserver: {
+            onCachePointRead: () => work.pointReads++,
+            onVectorEncoded: () => work.encodes++,
+          },
+        });
+        const before = await calculateOrdinary(service);
+        expect(before.predictionPairs.length).toBeGreaterThan(1);
+        expect(before.redundancyPairs.length).toBeGreaterThan(1);
+        expect(work.pointReads).toBeGreaterThan(1);
+        expect(work.encodes).toBeGreaterThan(1);
+        expect(before.evidence(ordinaryPair)?.description).toMatchObject({
+          state: "available",
+          value: 0.25,
+        });
+        expect(before.collectionFitness.get("rated-1")?.score).toBe(2);
+        expect(before.isCurrent()).toBe(true);
+        const epoch = (await storage.loadCollection()).semanticRedundancy.evidenceEpoch;
+        const revision = cache.mutationRevision();
+        const dimensions = { width: 24, height: 18, depth: 6 };
+        if (edit === "rating") {
+          await gameService.rateGame("rated-1", { personal: 3 });
+        } else {
+          await gameService.setBoxDimensions("rated-1", dimensions);
+          const persisted = await storage.loadCollection();
+          expect(persisted.games.find(({ id }) => id === "rated-1")?.boxDimensions).toEqual(
+            dimensions,
+          );
+        }
+        expect((await storage.loadCollection()).semanticRedundancy.evidenceEpoch).toBe(epoch + 1);
+        expect(cache.getActivation()).toBeNull();
+        expect(cache.mutationRevision()).not.toBe(revision);
+        expect(before.isCurrent()).toBe(false);
+        expect(await service.publishCurrent(before, () => "stale")).toBeNull();
+
+        const workBeforeRecapture = { ...work };
+        const after = await calculateOrdinary(service);
+        expect(after.collectionFitness.get("rated-1")?.score).toBe(edit === "rating" ? 3 : 2);
+        expect(after.proof.identity).not.toBe(before.proof.identity);
+        expect(after.proof.demandedPairsIdentity).toBe(before.proof.demandedPairsIdentity);
+        expect(after.proof.examinedComponentsIdentity).toBe(
+          before.proof.examinedComponentsIdentity,
+        );
+        expect(after.evidence(ordinaryPair)).toEqual(before.evidence(ordinaryPair));
+        expect(after.isReusable()).toBe(true);
+        expect(await service.publishCurrent(after, () => "current")).toBe("current");
+
+        const cold = await calculateOrdinary(createUnifiedScoringService(options));
+        expect(after.proof).toEqual(cold.proof);
+        expect([...after.collectionFitness]).toEqual([...cold.collectionFitness]);
+        expect([...after.redundancyAdjustments]).toEqual([...cold.redundancyAdjustments]);
+        expect({
+          pointReads: work.pointReads - workBeforeRecapture.pointReads,
+          encodes: work.encodes - workBeforeRecapture.encodes,
+        }).toEqual({ pointReads: 0, encodes: 0 });
+      } finally {
+        cache.close();
+      }
+    });
+  }
+
+  test("ordinary collection reflects global normalization changes without inheriting a proposal", async () => {
+    directory = await mkdtemp(join(tmpdir(), "unified-ordinary-normalization-"));
+    const cache = await createJevPairCache(directory);
+    try {
+      const { storage, fitnessService, collectionMutationService } = await seedOrdinaryCollection(
+        directory,
+        cache,
+      );
+      const options = { storageService: storage, fitnessService, cache };
+      const service = createUnifiedScoringService(options);
+      const before = await calculateOrdinary(service);
+      const beforeSimilarity = before.similarity(ordinaryPair);
+      if (beforeSimilarity === null) throw new Error("Expected comparable fixture pair");
+
+      // This previously-owned game has no rating and is not an endpoint of the pair.
+      function extendDurationRange(candidate: Collection) {
+        const outlier = candidate.games.find(({ id }) => id === "range-only-90");
+        if (!outlier) throw new Error("Expected normalization fixture game");
+        outlier.playingTime = 180;
+      }
+      const prior = await storage.loadCollection();
+      const proposed = structuredClone(prior);
+      extendDurationRange(proposed);
+      const evaluation = await service.prepareProposedCollection({ prior, proposed });
+      const proposal = evaluation.calculate(ordinaryRequest, ordinaryOptions);
+      expect(proposal.similarity(ordinaryPair)).toBeGreaterThan(beforeSimilarity);
+      expect(await service.publishCurrent(proposal, () => "leaked")).toBeNull();
+      const persistedRead = service.calculate(await service.capture(), ordinaryRequest, {
+        includeRedundancy: false,
+      });
+      expect(persistedRead.similarity(ordinaryPair)).toBe(beforeSimilarity);
+
+      await collectionMutationService.mutate(
+        { operation: "test.duration-range-edit", trigger: "owner", gameIds: ["range-only-90"] },
+        (candidate) => {
+          extendDurationRange(candidate);
+          return { changed: true, value: undefined };
+        },
+      );
+      const after = await calculateOrdinary(service);
+      const cold = await calculateOrdinary(createUnifiedScoringService(options));
+      expect(before.isCurrent()).toBe(false);
+      expect(after.proof.demandedPairsIdentity).toBe(before.proof.demandedPairsIdentity);
+      expect(after.similarity(ordinaryPair)).toBe(proposal.similarity(ordinaryPair));
+      expect(after.similarity(ordinaryPair)).toBe(cold.similarity(ordinaryPair));
+      expect(after.proof).toEqual(cold.proof);
+    } finally {
+      cache.close();
+    }
+  });
+
+  test("ordinary collection drops resolved evidence on an external SQLite write or cache loss", async () => {
+    directory = await mkdtemp(join(tmpdir(), "unified-ordinary-sqlite-"));
+    const cache = await createJevPairCache(directory);
+    try {
+      const { storage, fitnessService } = await seedOrdinaryCollection(directory, cache);
+      const service = createUnifiedScoringService({
+        storageService: storage,
+        fitnessService,
+        cache,
+      });
+      const before = await calculateOrdinary(service);
+      expect(before.evidence(ordinaryPair)?.description).toMatchObject({
+        state: "available",
+        value: 0.25,
+      });
+
+      // An independent writer changes actual rows without going through the cache's token writes.
+      const db = new Database(join(directory, "jev-pair-cache.sqlite"), { readwrite: true });
+      try {
+        db.query(
+          "UPDATE judgments SET value = ? WHERE pair_domain = 'collection' AND game_a = ? AND game_b = ? AND signal = 'C'",
+        ).run(0.75, ordinaryPair.gameAId, ordinaryPair.gameBId);
+      } finally {
+        db.close();
+      }
+      expect(before.isCurrent()).toBe(false);
+      expect(await service.publishCurrent(before, () => "stale")).toBeNull();
+      const rewritten = await calculateOrdinary(service);
+      expect(rewritten.evidence(ordinaryPair)?.description).toMatchObject({
+        state: "available",
+        value: 0.75,
+      });
+      expect(rewritten.similarity(ordinaryPair)).not.toBe(before.similarity(ordinaryPair));
+      expect(rewritten.proof.identity).not.toBe(before.proof.identity);
+      expect(rewritten.isCurrent()).toBe(true);
+
+      cache.close();
+      expect(rewritten.isCurrent()).toBe(false);
+      const unavailable = await calculateOrdinary(service);
+      expect(unavailable.evidence(ordinaryPair)).toMatchObject({
+        factual: "available",
+        description: { state: "cache-unavailable" },
+      });
+      expect(unavailable.proof.identity).not.toBe(rewritten.proof.identity);
+      expect(unavailable.isCurrent()).toBe(true);
+      expect(unavailable.isReusable()).toBe(false);
+    } finally {
+      cache.close();
+    }
   });
 
   test("captures real storage sources once, calculates from the cache-only kernel, and fences acceptance", async () => {
@@ -366,6 +628,103 @@ describe("unified scoring storage composition", () => {
     expect(freshCalculation).not.toBe(originalCalculation);
     expect(await service.publishCurrent(originalCalculation, () => "stale")).toBeNull();
     expect(await service.publishCurrent(freshCalculation, () => "published")).toBe("published");
+  });
+
+  test("compares full live source content even when all source freshness fences agree", async () => {
+    directory = await mkdtemp(join(tmpdir(), "unified-scoring-live-source-content-"));
+    const storage = createStorageService({
+      dataDir: directory,
+      configPath: join(directory, "config.json"),
+      fileOps: createFileOps(),
+    });
+    const collection = await storage.loadCollection();
+    collection.axes = [axis()];
+    collection.games = [{ ...game("rated-1", 2), numPlays: 0 }];
+    await storage.saveCollection(collection);
+    await storage.saveWishlist([wishlistEntry(901)]);
+
+    const loadSnapshot = storage.loadJevSourceSnapshot?.bind(storage);
+    if (!loadSnapshot) throw new Error("Expected live source snapshot reader");
+    let rereadPlayCount = 0;
+    storage.loadJevSourceSnapshot = async () => {
+      const snapshot = await loadSnapshot();
+      const [rated] = snapshot.collection.games;
+      if (!rated) throw new Error("Expected rated game in live snapshot");
+      rated.numPlays = rereadPlayCount;
+      return snapshot;
+    };
+    const service = createUnifiedScoringService({
+      storageService: storage,
+      cache: null,
+      fitnessService: createFitnessService(),
+    });
+    const frame = await service.capture({ includeWishlist: true });
+    const calculation = service.calculate(frame, ordinaryRequest, ordinaryOptions);
+
+    for (const playCount of [-0, 1]) {
+      // Signed zero is valid for a play count. Unlike property order, it differs
+      // under deep strict equality, but canonical JSON emits 0 for either zero.
+      rereadPlayCount = playCount;
+      const snapshot = await storage.loadJevSourceSnapshot();
+      expect(isDeepStrictEqual(snapshot.collection, frame.sources.collection)).toBe(false);
+      expect(snapshot.collection.revision).toBe(frame.sources.collection.revision);
+      expect(snapshot.freshnessEpoch).toBe(frame.freshnessEpoch);
+      expect(snapshot.externalEpoch).toBe(frame.externalEpoch);
+      expect(storage.sourceVector?.()).toEqual(frame.sourceVector);
+      expect(frame.sourceVector.available).toBe(true);
+      expect(wishlistMutationGenerationFor(storage)).toBe(frame.wishlistGeneration);
+      expect(calculation.isCurrent()).toBe(true);
+
+      const equivalent = playCount === 0;
+      let published = false;
+      expect(await service.isSourceCurrent(frame)).toBe(equivalent);
+      expect(
+        await service.publishCurrent(calculation, () => {
+          published = true;
+          return "published";
+        }),
+      ).toBe(equivalent ? "published" : null);
+      expect(published).toBe(equivalent);
+    }
+  });
+
+  test("rechecks calculation currentness immediately before synchronous publication", async () => {
+    directory = await mkdtemp(join(tmpdir(), "unified-scoring-final-publication-fence-"));
+    const cache = await createJevPairCache(directory);
+    try {
+      const { storage, fitnessService } = await seedOrdinaryCollection(directory, cache);
+      let purgeAfterRevisionRead = false;
+      const service = createUnifiedScoringService({
+        storageService: storage,
+        fitnessService,
+        cache: {
+          ...cache,
+          mutationRevision() {
+            const revision = cache.mutationRevision();
+            if (purgeAfterRevisionRead) {
+              purgeAfterRevisionRead = false;
+              cache.purgePair(ordinaryPair.gameAId, ordinaryPair.gameBId, "C");
+            }
+            return revision;
+          },
+        },
+      });
+      const calculation = await calculateOrdinary(service);
+      expect(await service.publishCurrent(calculation, () => "current")).toBe("current");
+
+      // The first fence reads a valid revision; a real row purge immediately
+      // after that observation leaves it stale by the final synchronous fence.
+      purgeAfterRevisionRead = true;
+      let published = false;
+      expect(await service.publishCurrent(calculation, () => (published = true))).toBeNull();
+      expect(
+        cache.lookup({ gameAId: ordinaryPair.gameAId, gameBId: ordinaryPair.gameBId, signal: "C" }),
+      ).toBeNull();
+      expect(calculation.isCurrent()).toBe(false);
+      expect(published).toBe(false);
+    } finally {
+      cache.close();
+    }
   });
 
   test("ordinary unified scoring remains published-only through staging, cold reads, source change, and promotion", async () => {
@@ -866,12 +1225,7 @@ describe("unified scoring storage composition", () => {
         cache,
         fitnessService: createFitnessService(),
       });
-      const beforeRevocationFrame = await service.capture();
-      const beforeRevocationRead = service.calculate(
-        beforeRevocationFrame,
-        { scope: "predict-game", gameId: ownedA.id },
-        { includeRedundancy: true },
-      );
+      const beforeRevocationRead = await calculateOrdinary(service);
       expect(
         beforeRevocationRead.evidence({
           domain: "collection",
@@ -917,16 +1271,17 @@ describe("unified scoring storage composition", () => {
       ).toBe("C_ONLY");
       expect(cache.stagedSnapshot?.(runProgress.runId)?.judgments).toHaveLength(2);
 
-      const collectionFrame = await service.capture();
-      const collectionRead = service.calculate(
-        collectionFrame,
-        { scope: "predict-game", gameId: ownedA.id },
-        { includeRedundancy: true },
-      );
+      const collectionRead = await calculateOrdinary(service);
       expect(
         collectionRead.evidence({ domain: "collection", gameAId: ownedA.id, gameBId: ownedB.id })
-          ?.description.state,
-      ).not.toBe("available");
+          ?.description,
+      ).toEqual({ state: "invalid-row" });
+      expect(collectionRead.proof.demandedPairsIdentity).toBe(
+        beforeRevocationRead.proof.demandedPairsIdentity,
+      );
+      expect(collectionRead.proof.examinedComponentsIdentity).not.toBe(
+        beforeRevocationRead.proof.examinedComponentsIdentity,
+      );
 
       const wishlistFrame = await service.capture({ includeWishlist: true });
       const wishlistRead = service.calculate(

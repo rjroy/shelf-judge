@@ -1042,14 +1042,7 @@ describe("getScoreDisplay", () => {
       {
         id: "duration",
         name: "Preferred Duration",
-        description: null,
-        weight: 50,
         enabled: true,
-        source: "derived",
-        derivedField: "playingTime",
-        configuration: { maximumScoringTime: 240 },
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ]);
 

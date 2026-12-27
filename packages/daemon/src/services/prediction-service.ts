@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import type {
   Game,
   Collection,
@@ -61,6 +62,17 @@ function sameSnapshotPredictionSources(
   tournamentData: TournamentData,
   settings: PredictionSettings,
 ): boolean {
+  // A full internal snapshot can reuse the validation of the current storage capture
+  // only when every source matches exactly. Other inputs still need projected validation.
+  if (
+    frame.kind === "current" &&
+    "semanticRedundancy" in collection &&
+    isDeepStrictEqual(frame.sources.collection, collection) &&
+    isDeepStrictEqual(frame.sources.tournament, tournamentData) &&
+    isDeepStrictEqual(frame.sources.predictionSettings, settings)
+  ) {
+    return true;
+  }
   const capturedProjection = CollectionProfileCollectionSourceSchema.parse(
     projectProfileCollectionSource(frame.sources.collection),
   );

@@ -767,7 +767,7 @@ function createSnapshotEtag(
     proof: built.semanticRead?.status === "unified-v2" ? built.semanticRead.proof : null,
     serializedBody,
   });
-  return `W/"cs2-${hash}"`;
+  return `W/"cs3-${hash}"`;
 }
 
 function matchesIfNoneMatch(header: string, etag: string): boolean {

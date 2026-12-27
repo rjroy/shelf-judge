@@ -98,6 +98,8 @@ export interface JevRunPromotionResult {
 export interface JevPairCache {
   readonly available: boolean;
   mutationRevision(): number | null;
+  /** Connection-local comparison reuse only. Never replaces the publication/mutation fence. */
+  judgmentRevision?(): number | null;
   /** Durable fence for changes to the ordinary published evidence view. */
   publicationToken?(): string | null;
   lookup(key: JevPairKey): JevPairJudgment | null;
@@ -827,6 +829,7 @@ export async function createJevPairCache(dataDir: string): Promise<JevPairCache>
 
   let closed = false;
   let revision: number | null = 0;
+  let lastJudgmentRevision: number | null = 0;
   const readDataVersion = (): number => {
     const row = db?.query<{ data_version: number }, []>("PRAGMA main.data_version").get();
     if (!row || !Number.isSafeInteger(row.data_version) || row.data_version < 0)
@@ -841,8 +844,11 @@ export async function createJevPairCache(dataDir: string): Promise<JevPairCache>
     return noOpCache();
   }
   const usable = (): boolean => !closed;
-  const recordMutation = (): void => {
+  const recordMutation = (kind: "judgments" | "activation" = "judgments"): void => {
     revision = revision === null || revision >= Number.MAX_SAFE_INTEGER ? null : revision + 1;
+    // Withdrawing an advisory on a rating/box edit does not change lookup(). Treat
+    // every other mutation, including unknown writes from another connection, as evidence.
+    if (kind !== "activation") lastJudgmentRevision = revision;
   };
   const advancePublicationToken = (lastRunId?: string | null): string => {
     const token = randomUUID();
@@ -856,6 +862,20 @@ export async function createJevPairCache(dataDir: string): Promise<JevPairCache>
   };
   const invalidateRevision = (): void => {
     revision = null;
+  };
+  const mutationRevision = (): number | null => {
+    if (!usable() || revision === null) return null;
+    try {
+      const currentDataVersion = readDataVersion();
+      if (currentDataVersion !== observedDataVersion) {
+        observedDataVersion = currentDataVersion;
+        recordMutation();
+      }
+      return revision;
+    } catch {
+      invalidateRevision();
+      return null;
+    }
   };
   const assertUsable = (): void => {
     if (!usable()) throw new Error("Jev pair cache closed");
@@ -948,19 +968,9 @@ export async function createJevPairCache(dataDir: string): Promise<JevPairCache>
   };
   return {
     available: true,
-    mutationRevision() {
-      if (!usable() || revision === null) return null;
-      try {
-        const currentDataVersion = readDataVersion();
-        if (currentDataVersion !== observedDataVersion) {
-          observedDataVersion = currentDataVersion;
-          recordMutation();
-        }
-        return revision;
-      } catch {
-        invalidateRevision();
-        return null;
-      }
+    mutationRevision,
+    judgmentRevision() {
+      return mutationRevision() === null ? null : lastJudgmentRevision;
     },
     publicationToken() {
       if (!usable()) return null;
@@ -1608,7 +1618,7 @@ export async function createJevPairCache(dataDir: string): Promise<JevPairCache>
           statements.deleteActivation.run();
           advancePublicationToken();
         })();
-        recordMutation();
+        recordMutation("activation");
       } else {
         requireExactKeys(activation, ["identity", "activatedAt"], "activation");
         requireText(activation.identity, "activation identity");
@@ -1617,7 +1627,7 @@ export async function createJevPairCache(dataDir: string): Promise<JevPairCache>
           statements.setActivation.run(activation.identity, activation.activatedAt);
           advancePublicationToken();
         })();
-        recordMutation();
+        recordMutation("activation");
       }
     },
     getActivation() {

@@ -26,6 +26,17 @@ afterEach(async () =>
   Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))),
 );
 
+async function expectRejected(promise: Promise<unknown>, messageFragment?: string): Promise<void> {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  if (messageFragment !== undefined) expect((caught as Error).message).toContain(messageFragment);
+}
+
 function semanticFixture() {
   const game = (id: string): DurableGame => ({
     id,
@@ -354,25 +365,27 @@ describe("semantic production app wiring", () => {
       const sourceVector = hydratedSourceVector ?? context.storageService.sourceVector?.();
       if (!sourceVector) throw new Error("Fixture source vector is unavailable");
       const projectedCollection = projectProfileCollectionSource(collection);
-      const fullSnapshotPrediction =
-        await context.predictionService.preparePredictionListFromSnapshot?.(
-          collection,
-          tournament,
-          predictionSettings,
-        );
-      const projectedSnapshotPrediction =
-        await context.predictionService.preparePredictionListFromSnapshot?.(
-          projectedCollection,
-          tournament,
-          predictionSettings,
-        );
-      expect(fullSnapshotPrediction).toBeDefined();
-      expect(projectedSnapshotPrediction).toBeDefined();
-      expect(fullSnapshotPrediction?.listGames()).toEqual(projectedSnapshotPrediction?.listGames());
-      expect(fullSnapshotPrediction?.semanticScoringInputProof).toEqual(
-        projectedSnapshotPrediction?.semanticScoringInputProof,
+      const { predictionService } = context;
+      const prepareSnapshot =
+        predictionService.preparePredictionListFromSnapshot?.bind(predictionService);
+      const listSnapshot =
+        predictionService.listGamesWithPredictionsFromSnapshot?.bind(predictionService);
+      if (!prepareSnapshot || !listSnapshot) throw new Error("Snapshot prediction is unavailable");
+      const fullSnapshotPrediction = await prepareSnapshot(
+        collection,
+        tournament,
+        predictionSettings,
       );
-      expect(fullSnapshotPrediction?.isCurrent?.()).toBe(true);
+      const projectedSnapshotPrediction = await prepareSnapshot(
+        projectedCollection,
+        tournament,
+        predictionSettings,
+      );
+      expect(fullSnapshotPrediction.listGames()).toEqual(projectedSnapshotPrediction.listGames());
+      expect(fullSnapshotPrediction.semanticScoringInputProof).toEqual(
+        projectedSnapshotPrediction.semanticScoringInputProof,
+      );
+      expect(fullSnapshotPrediction.isCurrent?.()).toBe(true);
 
       const publicDisplayedSnapshot = {
         kind: "public" as const,
@@ -389,44 +402,87 @@ describe("semantic production app wiring", () => {
       expect(JSON.stringify(publicDisplayed)).not.toContain("ownerNote");
       expect(JSON.stringify(publicDisplayed)).not.toContain("PRIVATE NOTE");
       const changedPublicRatings = structuredClone(projectedCollection);
-      changedPublicRatings.games[0].ratings = { personal: 4 };
-      let changedPublicSourceError: unknown;
-      try {
-        await context.displayedFitnessService.listGamesFromSnapshot(
+      changedPublicRatings.games[0].ratings[personalAxes[0].id] = 4;
+      await expectRejected(
+        context.displayedFitnessService.listGamesFromSnapshot(
           { ...publicDisplayedSnapshot, collection: changedPublicRatings },
           { includePredicted: true },
-        );
-      } catch (error) {
-        changedPublicSourceError = error;
-      }
-      expect(String(changedPublicSourceError)).toMatch(/collection/);
+        ),
+        "collection",
+      );
 
+      const { stageThresholds, defaultK, minSimilarityThreshold } = predictionSettings;
+      const reorderedSettings = { minSimilarityThreshold, defaultK, stageThresholds };
+      const fullList = await listSnapshot(collection, tournament, predictionSettings);
+      expect(await listSnapshot(projectedCollection, tournament, reorderedSettings)).toEqual(
+        fullList,
+      );
+      expect(
+        (await prepareSnapshot(projectedCollection, tournament, reorderedSettings)).listGames(),
+      ).toEqual(projectedSnapshotPrediction.listGames());
+
+      // Both prediction entry points use the current private capture, not supplied private data.
+      const changedPrivate = structuredClone(collection);
+      changedPrivate.games[0].ownerNote = {
+        state: "present",
+        version: 2,
+        updatedAt: "2026-01-02T00:00:00Z",
+        text: "Different private note",
+      };
+      changedPrivate.semanticRedundancy.evidenceEpoch++;
+      const preparedPrivate = await prepareSnapshot(changedPrivate, tournament, predictionSettings);
+      expect(preparedPrivate.listGames()).toEqual(fullSnapshotPrediction.listGames());
+      expect(preparedPrivate.semanticScoringInputProof).toEqual(
+        fullSnapshotPrediction.semanticScoringInputProof,
+      );
+      expect(await listSnapshot(changedPrivate, tournament, predictionSettings)).toEqual(fullList);
+
+      const snapshotCalls = [prepareSnapshot, listSnapshot];
       async function expectSnapshotSourceMismatch(
         suppliedCollection: typeof projectedCollection,
+        suppliedTournament = tournament,
         suppliedSettings = predictionSettings,
       ) {
-        let capturedError: unknown;
-        try {
-          await context.predictionService.preparePredictionListFromSnapshot?.(
-            suppliedCollection,
-            tournament,
-            suppliedSettings,
+        for (const call of snapshotCalls) {
+          await expectRejected(
+            call(suppliedCollection, suppliedTournament, suppliedSettings),
+            "Snapshot prediction sources do not match the current private capture",
           );
-        } catch (error) {
-          capturedError = error;
         }
-        expect(capturedError).toBeInstanceOf(Error);
-        expect((capturedError as Error).message).toBe(
-          "Snapshot prediction sources do not match the current private capture",
-        );
       }
       const changedContent = structuredClone(projectedCollection);
       changedContent.games[0].name += " changed";
       await expectSnapshotSourceMismatch(changedContent);
-      await expectSnapshotSourceMismatch(projectedCollection, {
-        ...predictionSettings,
-        defaultK: predictionSettings.defaultK + 1,
+      await expectSnapshotSourceMismatch(changedPublicRatings);
+      await expectSnapshotSourceMismatch({
+        ...projectedCollection,
+        games: [...projectedCollection.games].reverse(),
       });
+      await expectSnapshotSourceMismatch(projectedCollection, {
+        ...tournament,
+        settings: {
+          ...tournament.settings,
+          kFactorThreshold: tournament.settings.kFactorThreshold + 1,
+        },
+      });
+      await expectSnapshotSourceMismatch(projectedCollection, tournament, {
+        ...predictionSettings,
+        defaultK: defaultK + 1,
+      });
+
+      const malformedPublic = {
+        ...projectedCollection,
+        games: [
+          { ...projectedCollection.games[0], ownerNote: changedPrivate.games[0].ownerNote },
+          ...projectedCollection.games.slice(1),
+        ],
+      };
+      const malformedPrivate = structuredClone(collection);
+      malformedPrivate.games[0].ownerNote = { ...changedPrivate.games[0].ownerNote, text: "" };
+      for (const call of snapshotCalls) {
+        await expectRejected(call(malformedPublic, tournament, predictionSettings));
+        await expectRejected(call(malformedPrivate, tournament, predictionSettings));
+      }
 
       const factualWeights = redundancySettings.componentWeights;
       const captureIdentity = buildJevPredictionCaptureIdentity({

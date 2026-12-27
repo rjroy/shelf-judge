@@ -11,10 +11,14 @@ import {
   type RedundancyAdjustment,
   type RedundancySettings,
 } from "@shelf-judge/shared";
-import type { JevPairCache } from "./jev-pair-cache-service.js";
 import type { StagedSimilarityCapture } from "./staged-similarity-capture.js";
-import { createPreparedSimilarity } from "./prepared-similarity.js";
-import type { PreparedSimilarityObserver } from "./prepared-similarity.js";
+import {
+  createPreparedSimilarity,
+  type CollectionComparisonMemo,
+  type PreparedSimilarityObserver,
+  type PreparedSimilarityOptions,
+  type StagedSimilarityPair,
+} from "./prepared-similarity.js";
 import {
   prepareStagedSimilarityScope,
   type StagedAxisPairInput,
@@ -31,12 +35,11 @@ import { createFitnessService } from "./fitness-service.js";
 import { projectVerifiedBggCandidate } from "./bgg-candidate-projection.js";
 import { computeUnifiedPrediction, unifiedConfidenceRank } from "./unified-prediction.js";
 import { calculateRedundancyPenalty } from "./redundancy-adjustment-math.js";
-import type { StagedSimilarityPair } from "./prepared-similarity.js";
 import type { SemanticScoringInputProofV2 } from "../../../shared/src/semantic-scoring-input-proof-v2.js";
 
 export interface UnifiedCollectionPipelineOptions {
   readonly capture: StagedSimilarityCapture;
-  readonly cache: Pick<JevPairCache, "available" | "mutationRevision" | "lookup">;
+  readonly cache: PreparedSimilarityOptions["cache"];
   readonly request: StagedPredictionRequest;
   readonly budget: StagedRunBudget;
   readonly authorizationReader?: StagedRunAuthorizationReader;
@@ -50,6 +53,7 @@ export interface UnifiedCollectionPipelineOptions {
   readonly fitnessCollectionIds?: ReadonlySet<string>;
   readonly fitnessService?: ReturnType<typeof createFitnessService>;
   readonly preparedObserver?: PreparedSimilarityObserver;
+  readonly comparisonMemo?: CollectionComparisonMemo;
 }
 
 export interface UnifiedCollectionPipelineObserver {
@@ -401,6 +405,7 @@ export function prepareUnifiedCollectionPipeline(options: UnifiedCollectionPipel
     capture,
     cache: options.cache,
     observer: options.preparedObserver,
+    comparisonMemo: options.comparisonMemo,
   });
   const fitness = new Map<string, FitnessResult>();
   const actualFitness = new Map<string, FitnessResult | null>();

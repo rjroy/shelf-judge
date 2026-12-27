@@ -1,10 +1,14 @@
 import Link from "next/link";
-import type { ShelfCapacityResult } from "@shelf-judge/shared";
+import type { CollectionTableCapacity } from "@/lib/collection-snapshot-projection";
 
 // Capacity indicator band shown between the topbar and collection table (REQ-SHELF-30).
 // Four visual states: success (all placed), warning (overflow only),
 // danger (unfittable, optionally with displaced), neutral (configured without dimensions).
-export function CapacityIndicator({ capacity }: { capacity: ShelfCapacityResult }) {
+export function CapacityIndicator({
+  capacity,
+}: {
+  capacity: NonNullable<CollectionTableCapacity>;
+}) {
   const conflictCount = capacity.assignmentConflicts.length;
   if ((!capacity.configured || capacity.totalShelfCount === 0) && conflictCount === 0) {
     return null;

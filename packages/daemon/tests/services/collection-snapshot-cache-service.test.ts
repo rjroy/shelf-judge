@@ -11,7 +11,7 @@ const BASE_TIME = Date.UTC(2026, 0, 1);
 
 function makeSnapshot(status: "complete" | "degraded" = "complete"): CollectionSnapshot {
   return {
-    representationVersion: 1,
+    representationVersion: 2,
     collectionId: "collection-id",
     serverId: "server-id",
     status,
@@ -310,7 +310,7 @@ describe("CollectionSnapshotCacheService", () => {
     const first = await f.route.request("/collection/snapshot");
     expect(first.status).toBe(200);
     const etag = first.headers.get("etag")!;
-    expect(etag).toMatch(/^W\/"cs2-/);
+    expect(etag).toMatch(/^W\/"cs3-/);
     expect(first.headers.get("cache-control")).toBe("private, no-cache");
     expect(first.headers.get("content-type")).toContain("application/json");
     const body = await first.text();

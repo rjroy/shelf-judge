@@ -10,9 +10,14 @@ import type {
 import { CollectionSchema } from "@shelf-judge/shared";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import type { JevPairCache } from "./jev-pair-cache-service.js";
-import type { StagedSimilarityPair, StagedSimilarityEvidence } from "./prepared-similarity.js";
-import type { PreparedSimilarityObserver } from "./prepared-similarity.js";
+import type {
+  CollectionComparisonMemo,
+  PreparedSimilarityObserver,
+  StagedSimilarityPair,
+  StagedSimilarityEvidence,
+} from "./prepared-similarity.js";
 import type { FitnessService } from "./fitness-service.js";
 import type { StorageService, JevSourceSnapshot } from "./storage-service.js";
 import {
@@ -373,6 +378,7 @@ export function createUnifiedScoringService(
   const budget = deepFreeze(structuredClone(options.budget ?? DEFAULT_BUDGET));
   const calculationMemo = new Map<string, UnifiedCalculation>();
   const calculationMemoLimit = 32;
+  const comparisonMemo: CollectionComparisonMemo = {};
   const captureFlights = new Map<string, Promise<UnifiedSourceFrame>>();
   const captureFlightIds = new WeakMap<Promise<UnifiedSourceFrame>, string>();
   const captureFlightLimit = 16;
@@ -463,7 +469,7 @@ export function createUnifiedScoringService(
       const selectedCandidates = selectCandidateSources(wishlistEntries, overlays);
       const durableWishlistIdentity = wishlistIdentity(wishlistEntries);
       const frameWishlistEntries = withUnpersistedCandidates(wishlistEntries, selectedCandidates);
-      const sources = sourceSources(snapshot, sourceVector, wishlistEntries, selectedCandidates);
+      const sources = ownedSources(snapshot, sourceVector, selectedCandidates);
       const captureToken = Object.freeze({
         sourceVector,
         wishlistGeneration,
@@ -580,7 +586,7 @@ export function createUnifiedScoringService(
       )
         throw new Error("Proposed collection baseline source vector is unavailable or stale");
 
-      const baselineSources = sourceSources(snapshot, vector, []);
+      const baselineSources = ownedSources(snapshot, vector, []);
       const proposedCollection = structuredClone(input.proposed);
       const baselineNotePermission =
         priorCollection.semanticRedundancy.settings.cachedOwnerNoteUse === true;
@@ -588,7 +594,7 @@ export function createUnifiedScoringService(
         proposedCollection.semanticRedundancy.settings.cachedOwnerNoteUse === true;
       proposedCollection.semanticRedundancy.settings.cachedOwnerNoteUse =
         baselineNotePermission && proposalNotePermission;
-      const proposedSources = sourceSources(snapshot, vector, [], [], proposedCollection);
+      const proposedSources = ownedSources(snapshot, vector, [], proposedCollection);
       const proposedCapture: ProposedStagedSimilarityCapture =
         captureProposedStagedSimilaritySources(proposedSources, baselineSources, {
           readCurrent() {
@@ -626,7 +632,7 @@ export function createUnifiedScoringService(
           const snapshot = await options.storageService.loadJevSourceSnapshot?.();
           const vector = options.storageService.sourceVector?.();
           if (!snapshot || !vector) return false;
-          const live = sourceSources(snapshot, structuredClone(vector), []);
+          const live = ownedSources(snapshot, structuredClone(vector), []);
           return (
             canonicalSha256(CollectionSchema.parse(snapshot.collection)) ===
               proposal.baselineIdentity &&
@@ -728,6 +734,7 @@ export function createUnifiedScoringService(
         fitnessCollectionIds: exactFitnessIds,
         observer: options.collectionObserver,
         preparedObserver: options.preparedObserver,
+        comparisonMemo: frame.kind === "current" ? comparisonMemo : undefined,
       });
       if (!result.ok) throw new Error(`Unified scoring calculation unavailable: ${result.reason}`);
       const {
@@ -902,11 +909,7 @@ export function createUnifiedScoringService(
         const baseline = privateWishlistIdentities.get(frame);
         const entries = baseline === undefined ? [] : await options.storageService.loadWishlist();
         if (baseline !== undefined && wishlistIdentity(entries) !== baseline) return false;
-        const candidates = frame.sources.wishlistCandidates ?? [];
-        return (
-          canonicalSha256(sourceSources(snapshot, structuredClone(vector), entries, candidates)) ===
-          canonicalSha256(frame.sources)
-        );
+        return matchesFrameSources(frame, snapshot, structuredClone(vector));
       } catch {
         return false;
       }
@@ -946,13 +949,7 @@ export function createUnifiedScoringService(
         (baseline === undefined || wishlistIdentity(entries) !== baseline)
       )
         return null;
-      const currentSources = sourceSources(
-        snapshot,
-        vector,
-        entries,
-        frame.sources.wishlistCandidates ?? [],
-      );
-      if (canonicalSha256(currentSources) !== canonicalSha256(frame.sources)) return null;
+      if (!matchesFrameSources(frame, snapshot, vector)) return null;
       // No await may be introduced between the final live checks and synchronous acceptance.
       return calculation.isCurrent() ? publishSync() : null;
     });
@@ -968,24 +965,40 @@ export function createUnifiedScoringService(
   });
 }
 
-function sourceSources(
+/** Borrows the snapshot for synchronous use only. Retained captures must own their inputs. */
+function sourceView(
   snapshot: JevSourceSnapshot,
   sourceVector: SourceVector,
-  wishlistEntries: readonly WishlistEntry[],
-  selectedCandidates: readonly StagedWishlistCandidateSource[] = candidateSources(wishlistEntries),
+  selectedCandidates: readonly StagedWishlistCandidateSource[],
   collectionOverride?: Collection,
 ): StagedSimilaritySources {
   const collection = collectionOverride ?? snapshot.collection;
   const semanticSettings = collection.semanticRedundancy?.settings;
   if (!semanticSettings) throw new Error("Unified scoring semantic settings are unavailable");
-  return deepFreeze(
-    structuredClone({
-      collection,
-      tournament: snapshot.tournament,
-      predictionSettings: snapshot.predictionSettings,
-      similaritySettings: captureSimilaritySettings(snapshot.redundancySettings, semanticSettings),
-      sourceVector,
-      ...(selectedCandidates.length > 0 ? { wishlistCandidates: selectedCandidates } : {}),
-    }),
+  return {
+    collection,
+    tournament: snapshot.tournament,
+    predictionSettings: snapshot.predictionSettings,
+    similaritySettings: captureSimilaritySettings(snapshot.redundancySettings, semanticSettings),
+    sourceVector,
+    ...(selectedCandidates.length > 0 ? { wishlistCandidates: selectedCandidates } : {}),
+  };
+}
+
+function ownedSources(...args: Parameters<typeof sourceView>): StagedSimilaritySources {
+  return deepFreeze(structuredClone(sourceView(...args)));
+}
+
+function matchesFrameSources(
+  frame: UnifiedSourceFrame,
+  snapshot: JevSourceSnapshot,
+  vector: SourceVector,
+): boolean {
+  // Callers verify durable wishlist membership separately; preserve the captured overlays.
+  const live = sourceView(snapshot, vector, frame.sources.wishlistCandidates ?? []);
+  // Canonical equality remains authoritative for differences such as signed zero.
+  return (
+    isDeepStrictEqual(live, frame.sources) ||
+    canonicalSha256(live) === canonicalSha256(frame.sources)
   );
 }

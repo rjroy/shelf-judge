@@ -456,17 +456,21 @@ export { matchesBggTag, normalizeBggTagTokens } from "./bgg-tag-match";
 export { resolveAxisValues } from "./axis-utils";
 
 export {
+  COLLECTION_SNAPSHOT_REPRESENTATION_VERSION,
   CollectionSnapshotSchema,
   CollectionSnapshotGameSchema,
   CollectionSnapshotGameRowSchema,
   CollectionSnapshotAxisSchema,
   CollectionSnapshotCapacitySchema,
+  CollectionSnapshotVariantSchema,
+  CollectionSnapshotNichePositionSchema,
 } from "./collection-snapshot";
 export type {
   CollectionSnapshot,
   CollectionSnapshotGame,
   CollectionSnapshotGameRow,
   CollectionSnapshotCapacity,
+  CollectionSnapshotVariant,
 } from "./collection-snapshot";
 
 export {
