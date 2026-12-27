@@ -1,10 +1,14 @@
 import {
+  COLLECTION_SNAPSHOT_REPRESENTATION_VERSION,
   CollectionSnapshotSchema,
   CollectionSnapshotCapacitySchema,
+  CollectionSnapshotGameRowSchema,
+  CollectionSnapshotNichePositionSchema,
+  CollectionSnapshotVariantSchema,
   FitnessResultResponseSchema,
-  NichePositionResponseSchema,
-  PurchaseUtilizationResultSchema,
   type CollectionSnapshot,
+  type CollectionSnapshotGameRow,
+  type CollectionSnapshotVariant,
   type Collection,
   type GameWithScore,
   type GameWithPurchaseUtilization,
@@ -509,10 +513,19 @@ export function createCollectionSnapshotService(
       if (input.nicheSettings && predicted) {
         try {
           const positions = computeNichePositions(predictedCandidates, input.nicheSettings);
-          for (const position of positions.values()) NichePositionResponseSchema.parse(position);
           nichePositions = {
             availability: "available",
-            positions: [...positions].map(([gameId, position]) => ({ gameId, position })),
+            positions: Array.from(positions, ([gameId, position]) => ({
+              gameId,
+              position: CollectionSnapshotNichePositionSchema.parse({
+                niches: position.niches.map(({ type, name, rank, isChampion }) => ({
+                  type,
+                  name,
+                  rank,
+                  isChampion,
+                })),
+              }),
+            })),
           };
         } catch (error) {
           nichePositions = { availability: "unavailable", reason: errorReason(error) };
@@ -672,20 +685,34 @@ export function createCollectionSnapshotService(
         input.collection.entertainmentBenchmark,
         "list",
       );
-      let predictedUtilized: GameWithPurchaseUtilization[] | undefined;
+      const predictedById = new Map<
+        string,
+        {
+          variant: CollectionSnapshotVariant;
+          similarityInfo: CollectionSnapshotGameRow["redundancySimilarityInfo"] | undefined;
+        }
+      >();
       if (predictedDisplay) {
         try {
-          predictedUtilized = purchaseUtilizationService.enrichGames(
+          const predictedUtilized = purchaseUtilizationService.enrichGames(
             predictedDisplay,
             input.collection.entertainmentBenchmark,
             "list",
           );
+          // Validate the published prediction fields here so a malformed optional
+          // variant degrades predictions rather than failing the entire response.
           for (const entry of predictedUtilized) {
-            if (entry.score !== null) FitnessResultResponseSchema.parse(entry.score);
-            PurchaseUtilizationResultSchema.parse(entry.purchaseUtilization);
+            const similarityInfo = entry.score?.redundancySimilarityInfo;
+            if (similarityInfo !== undefined) {
+              CollectionSnapshotGameRowSchema.shape.redundancySimilarityInfo.parse(similarityInfo);
+            }
+            predictedById.set(entry.game.id, {
+              similarityInfo,
+              variant: CollectionSnapshotVariantSchema.parse(projectTableVariant(entry)),
+            });
           }
         } catch (error) {
-          predictedUtilized = undefined;
+          predictedById.clear();
           noteDegraded("predictions", errorReason(error));
         }
       }
@@ -711,7 +738,6 @@ export function createCollectionSnapshotService(
         noteDegraded("capacity", "Shelf configuration is unavailable");
       }
 
-      const predictedById = new Map(predictedUtilized?.map((entry) => [entry.game.id, entry]));
       const ordinaryById = new Map(ordinaryUtilized.map((entry) => [entry.game.id, entry]));
       const ownerNotePresenceByGameId = new Map(
         input.collection.games.map((game) => [game.id, game.ownerNote.state === "present"]),
@@ -738,7 +764,6 @@ export function createCollectionSnapshotService(
         } catch (error) {
           displayStatsUnavailable = errorReason(error);
         }
-        const ratings = structuredClone(raw.game.ratings);
         return {
           ownerNotePresent: ownerNotePresenceByGameId.get(raw.game.id) ?? false,
           game: {
@@ -750,7 +775,7 @@ export function createCollectionSnapshotService(
             numPlays: raw.game.numPlays,
             createdAt: raw.game.createdAt,
             updatedAt: raw.game.updatedAt,
-            ratings,
+            ratings: raw.game.ratings,
             bggData: raw.game.bggData
               ? {
                   presence: "present" as const,
@@ -765,12 +790,8 @@ export function createCollectionSnapshotService(
             playingTime: raw.game.playingTime,
             ownership: raw.game.ownership,
           },
-          ordinary: {
-            score: ordinaryEntry.score,
-            displayScore: ordinaryEntry.displayScore,
-            purchaseUtilization: ordinaryEntry.purchaseUtilization,
-          },
-          redundancySimilarityInfo: predictedEntry?.score?.redundancySimilarityInfo ??
+          ordinary: projectTableVariant(ordinaryEntry),
+          redundancySimilarityInfo: predictedEntry?.similarityInfo ??
             ordinaryEntry.score?.redundancySimilarityInfo ?? {
               status:
                 snapshotSimilarityStatus ??
@@ -780,9 +801,7 @@ export function createCollectionSnapshotService(
           predicted: predictedEntry
             ? {
                 availability: "available" as const,
-                score: predictedEntry.score,
-                displayScore: predictedEntry.displayScore,
-                purchaseUtilization: predictedEntry.purchaseUtilization,
+                ...predictedEntry.variant,
               }
             : { availability: "unavailable" as const, reason: "Prediction is unavailable" },
           tournament: tournamentStats,
@@ -791,10 +810,12 @@ export function createCollectionSnapshotService(
       });
       if (displayStatsUnavailable) noteDegraded("tournament-display", displayStatsUnavailable);
       const availablePredictions = games.filter(
-        (row) => (row.predicted.score?.predictionMeta?.predictedAxisCount ?? 0) > 0,
+        ({ predicted }) =>
+          predicted.availability === "available" &&
+          (predicted.score?.predictionMeta?.predictedAxisCount ?? 0) > 0,
       ).length;
       const snapshot = CollectionSnapshotSchema.parse({
-        representationVersion: 1,
+        representationVersion: COLLECTION_SNAPSHOT_REPRESENTATION_VERSION,
         collectionId: input.collection.id,
         serverId: input.serverId,
         status: degraded.length === 0 ? "complete" : "degraded",
@@ -868,6 +889,45 @@ export function createCollectionSnapshotService(
     },
     async getSnapshot() {
       return (await this.buildSnapshot()).snapshot;
+    },
+  };
+}
+
+/** Select only the fields read by the collection table; detail responses keep the full results. */
+function projectTableVariant(entry: GameWithPurchaseUtilization): CollectionSnapshotVariant {
+  const { score, displayScore, purchaseUtilization } = entry;
+  const { components, sort } = purchaseUtilization;
+  return {
+    score:
+      score === null
+        ? null
+        : {
+            score: score.score,
+            ratedAxisCount: score.ratedAxisCount,
+            breakdown: score.breakdown.map(({ axisId, effectiveRating }) => ({
+              axisId,
+              effectiveRating,
+            })),
+            vetoed: score.vetoed,
+            redundancyAdjustment: score.redundancyAdjustment && {
+              penalty: score.redundancyAdjustment.penalty,
+            },
+            predictionMeta: score.predictionMeta && {
+              confidence: score.predictionMeta.confidence,
+              predictedAxisCount: score.predictionMeta.predictedAxisCount,
+            },
+          },
+    displayScore,
+    purchaseUtilization: {
+      components: {
+        valueRemaining: { display: components.valueRemaining.display },
+        estimatedAdditionalPlays: { display: components.estimatedAdditionalPlays.display },
+      },
+      sort: {
+        valueRemainingHundredths: sort.valueRemainingHundredths,
+        // The closed sort discriminator already contains only table fields.
+        estimatedAdditionalPlays: sort.estimatedAdditionalPlays,
+      },
     },
   };
 }

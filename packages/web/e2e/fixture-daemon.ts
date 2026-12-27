@@ -20,6 +20,7 @@ import {
   calculatePurchaseUtilization,
   type AttentionDispositionCommand,
   type GameDetailWithPurchaseUtilization,
+  type GameWithPurchaseUtilization,
   type OwnerGameNote,
   type PlayIntention,
   type ResolvedPlayIntentionHistory,
@@ -32,6 +33,7 @@ import {
   emptyUsefulProfileFixture,
   unavailableUsefulProfileFixture,
 } from "../../shared/tests/fixtures/useful-profile";
+import { tableNichePosition, tableVariant } from "../../shared/tests/collection-snapshot-fixtures";
 import {
   createFixtureAxis,
   createProfileFixture,
@@ -743,7 +745,7 @@ async function handle(request: Request): Promise<Response> {
       });
     }
     const snapshot = CollectionSnapshotSchema.parse({
-      representationVersion: 1,
+      representationVersion: 2,
       collectionId: "fixture-collection",
       serverId: "fixture-server",
       status: unavailableFeatures.length === 0 ? "complete" : "degraded",
@@ -768,8 +770,16 @@ async function handle(request: Request): Promise<Response> {
       redundancyMode: collectionState.integratedRedundancy ? "integrated" : "off",
       games: entries.map((entry) => {
         const predicted = predictedById.get(entry.game.id);
-        const withScoreDelta = (fitness: typeof entry.score) =>
-          fitness === null ? null : { ...fitness, score: fitness.score + scoreDelta };
+        const variantWithScoreDelta = (candidate: GameWithPurchaseUtilization) => {
+          const variant = tableVariant(candidate);
+          if (variant.score === null) return { ...variant, displayScore: null };
+          const adjustedScore = variant.score.score + scoreDelta;
+          return {
+            ...variant,
+            score: { ...variant.score, score: adjustedScore },
+            displayScore: adjustedScore.toFixed(1),
+          };
+        };
         const definition = collectionDefinitions.find(
           (candidate) => candidate.id === entry.game.id,
         );
@@ -803,18 +813,16 @@ async function handle(request: Request): Promise<Response> {
             ownership: entry.game.ownership,
           },
           ownerNotePresent: ownerNote(ownerNoteState, entry.game.id).state === "present",
-          ordinary: {
-            score: withScoreDelta(entry.score),
-            displayScore: entry.score === null ? null : (entry.score.score + scoreDelta).toFixed(1),
-            purchaseUtilization: entry.purchaseUtilization,
-          },
+          ordinary: variantWithScoreDelta(entry),
+          redundancySimilarityInfo: predicted?.score?.redundancySimilarityInfo ??
+            entry.score?.redundancySimilarityInfo ?? {
+              status: "disabled",
+              generationId: null,
+            },
           predicted: predicted
             ? {
                 availability: "available" as const,
-                score: withScoreDelta(predicted.score),
-                displayScore:
-                  predicted.score === null ? null : (predicted.score.score + scoreDelta).toFixed(1),
-                purchaseUtilization: predicted.purchaseUtilization,
+                ...variantWithScoreDelta(predicted),
               }
             : { availability: "unavailable" as const, reason: "Prediction unavailable" },
           hasTournamentData: tournament !== undefined,
@@ -834,7 +842,9 @@ async function handle(request: Request): Promise<Response> {
         ? {
             availability: "available",
             positions: nicheEntries.flatMap((entry) =>
-              entry.nichePosition ? [{ gameId: entry.game.id, position: entry.nichePosition }] : [],
+              entry.nichePosition
+                ? [{ gameId: entry.game.id, position: tableNichePosition(entry.nichePosition) }]
+                : [],
             ),
           }
         : { availability: "unavailable", reason: "Fixture niche source unavailable" },

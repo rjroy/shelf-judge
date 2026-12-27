@@ -402,6 +402,7 @@ export function createStorageService(deps: StorageServiceDeps): StorageService {
   const inFlightLoads = new Map<string, Promise<unknown>>();
   const sourceOperations = new Map<string, Promise<void>>();
   const sourceCache = new Map<RevisionedSourceKind, DecodedStoredSource>();
+  let collectionMemo: { rawText: string; collection: Collection } | undefined;
   let profileOperations: Promise<void> = Promise.resolve();
   let attentionCandidateOperations: Promise<void> = Promise.resolve();
   let jevSnapshotOperations: Promise<void> = Promise.resolve();
@@ -917,7 +918,7 @@ export function createStorageService(deps: StorageServiceDeps): StorageService {
 
   const storage: StorageService = {
     loadCollection(): Promise<Collection> {
-      return withLoadLock(collectionPath, async () => {
+      const loaded = withLoadLock(collectionPath, async () => {
         const exists = await fileOps.exists(collectionPath);
         if (!exists) {
           if (collectionMustExistForJevSnapshot || establishedJevPaths.has(collectionPath))
@@ -936,6 +937,12 @@ export function createStorageService(deps: StorageServiceDeps): StorageService {
         } catch (error) {
           logger.error(`collection read failed path=${collectionPath}`, safeErrorContext(error));
           throw error;
+        }
+
+        const memo = collectionMemo;
+        if (memo?.rawText === rawText) {
+          sourceVector.publishCollection(sourceIdentityForCollection(memo.collection));
+          return memo.collection;
         }
 
         let raw: unknown;
@@ -971,6 +978,7 @@ export function createStorageService(deps: StorageServiceDeps): StorageService {
             })
           : migration.data;
         if (!migration.migrated && !decoded.normalized) {
+          collectionMemo = { rawText, collection: validated };
           sourceVector.publishCollection(sourceIdentityForCollection(validated));
           return validated;
         }
@@ -1015,10 +1023,14 @@ export function createStorageService(deps: StorageServiceDeps): StorageService {
         advanceAttentionCandidateSourceGeneration();
         sourceVector.publishCollection(sourceIdentityForCollection(validated));
         return validated;
-      }).catch((error: unknown) => {
-        sourceVector.markUnavailable("collection");
-        throw error;
       });
+      // Clone per caller, including the caller that primes the memo and any shared in-flight load.
+      return loaded
+        .then((collection) => structuredClone(collection))
+        .catch((error: unknown) => {
+          sourceVector.markUnavailable("collection");
+          throw error;
+        });
     },
 
     loadJevSourceSnapshot(): Promise<JevSourceSnapshot> {

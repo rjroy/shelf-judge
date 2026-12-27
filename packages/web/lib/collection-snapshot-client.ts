@@ -30,7 +30,7 @@ export interface CollectionSnapshotClient {
 }
 
 export interface CollectionSnapshotClientOptions {
-  readonly fetch?: typeof fetch;
+  readonly fetch?: (input: string, init: RequestInit) => Promise<Response>;
   readonly store?: SnapshotStore;
   readonly endpoint?: string;
 }
@@ -159,23 +159,15 @@ export function createCollectionSnapshotClient(
       }
     }
     current(token, signal);
-    const conditional = persisted !== null && !bodyRequired;
     forceBody = false;
     const headers = new Headers();
-    if (conditional && persisted) headers.set("If-None-Match", persisted.etag);
+    if (persisted) headers.set("If-None-Match", persisted.etag);
     let response = await fetcher(endpoint, { method: "GET", headers, signal });
     current(token, signal);
     if (response.status === 304) {
       const returnedEtag = response.headers.get("ETag");
-      if (
-        conditional &&
-        persisted &&
-        returnedEtag === persisted.etag &&
-        persisted.snapshot.status === "complete" &&
-        persisted.snapshot.representationVersion === 1 &&
-        persisted.snapshot.serverId.length > 0 &&
-        persisted.snapshot.collectionId.length > 0
-      ) {
+      // The persisted body already passed the strict current schema (including version and IDs).
+      if (persisted?.snapshot.status === "complete" && returnedEtag === persisted.etag) {
         return { snapshot: persisted.snapshot, source: "not-modified", etag: persisted.etag };
       }
       // A 304 without the exact validated body/validator pair is not renderable; retry without a validator.

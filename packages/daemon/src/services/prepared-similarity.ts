@@ -1,5 +1,6 @@
 import type { DurableGame } from "@shelf-judge/shared";
 import {
+  SIMILARITY_ALGORITHM_VERSION,
   SemanticScoringInputProofV2Schema,
   type SemanticScoringInputProofV2,
 } from "../../../shared/src/semantic-scoring-input-proof-v2.js";
@@ -19,6 +20,7 @@ import type {
 } from "./jev-pair-cache-service.js";
 import { encodeOwnedLocalMember, encodeWishlistBggMember } from "./jev-pair-identity.js";
 import { validateJevCachedRow } from "./jev-pair-read-proof.js";
+import { JEV_JUDGMENT_CONTRACT } from "./jev/jev-judgment-contract.js";
 import {
   validateWishlistCandidateCOnlyRow,
   type WishlistDescriptionPairRequest,
@@ -67,9 +69,21 @@ export interface StagedSimilarityEvidence {
 
 interface ResolvedPair {
   readonly key: string;
-  readonly components: Parameters<typeof unifiedSimilarity>[0];
   readonly similarity: number | null;
   readonly evidence: StagedSimilarityEvidence;
+}
+
+/** Owned by one scoring service and its cache connection. No frames or authority survive here. */
+export interface CollectionComparisonMemo {
+  current?: {
+    readonly identity: string;
+    readonly pairs: Map<string, ResolvedPair>;
+    digests?: {
+      readonly ordered: readonly ResolvedPair[];
+      readonly demandedPairsIdentity: string;
+      readonly examinedComponentsIdentity: string;
+    };
+  };
 }
 
 interface CanonicalPair {
@@ -133,6 +147,37 @@ function factualGame(game: DurableGame): FactualScoringGame {
   };
 }
 
+function comparisonIdentity(capture: StagedSimilarityCapture, judgmentRevision: number): string {
+  const { collection, similaritySettings } = capture.sources;
+  const semantic = collection.semanticRedundancy;
+  return canonicalSha256({
+    collectionId: collection.id,
+    schemaVersion: collection.schemaVersion,
+    algorithmVersion: SIMILARITY_ALGORITHM_VERSION,
+    judgmentRevision,
+    contract: JEV_JUDGMENT_CONTRACT,
+    similaritySettings,
+    settings: semantic.settings,
+    consentEpoch: semantic.consentEpoch,
+    ownerNoteConsentEpoch: semantic.ownerNoteConsentEpoch ?? semantic.consentEpoch,
+    factualWeightsEpoch: semantic.factualWeightsEpoch,
+    factualWeightsFingerprint: semantic.factualWeightsFingerprint ?? null,
+    // All games define the factual vocabulary/ranges, not just this request's endpoints.
+    // Ratings, axes and evidenceEpoch affect demand/fitness, not the comparison itself.
+    games: collection.games.map((game) => ({
+      factual: factualGame(game),
+      bggId: game.bggId,
+      ownership: game.ownership,
+      name: game.name,
+      description: game.bggData?.description ?? null,
+      // Even a description at zero owner-note weight can come from a shared C+D row.
+      noteState: game.ownerNote.state,
+      noteVersion: game.ownerNote.version,
+      noteText: game.ownerNote.state === "present" ? game.ownerNote.text : null,
+    })),
+  });
+}
+
 function factualCandidate(
   collectionId: string,
   candidate: StagedWishlistCandidateSource,
@@ -163,8 +208,9 @@ function validationStatus(
 
 export interface PreparedSimilarityOptions {
   capture: StagedSimilarityCapture;
-  cache: Pick<JevPairCache, "available" | "mutationRevision" | "lookup">;
+  cache: Pick<JevPairCache, "available" | "mutationRevision" | "judgmentRevision" | "lookup">;
   observer?: PreparedSimilarityObserver;
+  comparisonMemo?: CollectionComparisonMemo;
 }
 
 interface PreparedFactualContext {
@@ -213,15 +259,6 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
   }
   const { vocabulary, ranges, vectorBySource, collectionById, candidateByBggId } = factualContext;
   const pairResults = new Map<string, ResolvedPair>();
-  const examined = new Map<
-    string,
-    {
-      key: string;
-      factual: "available" | "missing-source";
-      description: StagedComponentEvidence;
-      ownerNote: StagedComponentEvidence;
-    }
-  >();
 
   let cacheRevision: number | null = null;
   let cacheWasReadable = false;
@@ -241,6 +278,19 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
     cacheWasReadable = false;
   }
 
+  let comparisons: CollectionComparisonMemo["current"];
+  const memo = options.comparisonMemo;
+  if (memo) {
+    const revision = cacheWasReadable ? cache.judgmentRevision?.() : null;
+    if (revision != null && Number.isSafeInteger(revision) && revision >= 0) {
+      const identity = comparisonIdentity(capture, revision);
+      if (memo.current?.identity !== identity) memo.current = { identity, pairs: new Map() };
+      comparisons = memo.current;
+    } else {
+      memo.current = undefined;
+    }
+  }
+
   let sealedProof: SemanticScoringInputProofV2 | null = null;
 
   const encode = (memberKey: string, game: FactualScoringGame): FeatureVector | null => {
@@ -254,27 +304,15 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
     return vector;
   };
 
-  function resolvePair(pair: StagedSimilarityPair): CanonicalPair {
+  function identifyPair(
+    pair: StagedSimilarityPair,
+  ): CanonicalPair | { domain: "collection"; identity: CanonicalPair["identity"] } {
     if (pair.domain === "collection") {
-      const gameA = collectionById.get(pair.gameAId);
-      const gameB = collectionById.get(pair.gameBId);
-      if (!gameA || !gameB)
+      if (!collectionById.has(pair.gameAId) || !collectionById.has(pair.gameBId))
         throw new TypeError("Requested collection pair is not source-authorized");
-      const identity = pairIdentity(collection.id, "collection", pair.gameAId, pair.gameBId);
-      const canonicalGameA = collectionById.get(identity.memberA);
-      const canonicalGameB = collectionById.get(identity.memberB);
-      if (!canonicalGameA || !canonicalGameB)
-        throw new TypeError("Canonical collection pair is not source-authorized");
       return {
         domain: "collection",
-        identity,
-        vectorKeyA: localVectorKey(collection.id, canonicalGameA.id),
-        vectorKeyB: localVectorKey(collection.id, canonicalGameB.id),
-        collectionGameA: canonicalGameA,
-        collectionGameB: canonicalGameB,
-        gameA: factualGame(canonicalGameA),
-        gameB: factualGame(canonicalGameB),
-        wishlistPair: null,
+        identity: pairIdentity(collection.id, "collection", pair.gameAId, pair.gameBId),
       };
     }
 
@@ -326,6 +364,23 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
       gameA: candidateIsA ? factualCandidate(collection.id, candidate) : factualGame(owned),
       gameB: candidateIsA ? factualGame(owned) : factualCandidate(collection.id, candidate),
       wishlistPair,
+    };
+  }
+
+  function collectionPair(identity: CanonicalPair["identity"]): CanonicalPair {
+    const gameA = collectionById.get(identity.memberA);
+    const gameB = collectionById.get(identity.memberB);
+    if (!gameA || !gameB) throw new TypeError("Canonical collection pair is not source-authorized");
+    return {
+      domain: "collection",
+      identity,
+      vectorKeyA: localVectorKey(collection.id, gameA.id),
+      vectorKeyB: localVectorKey(collection.id, gameB.id),
+      collectionGameA: gameA,
+      collectionGameB: gameB,
+      gameA: factualGame(gameA),
+      gameB: factualGame(gameB),
+      wishlistPair: null,
     };
   }
 
@@ -435,11 +490,19 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
   }
 
   function resolveOne(request: StagedSimilarityPair): ResolvedPair {
-    const pair = resolvePair(request);
-    const cached = pairResults.get(pair.identity.key);
+    const source = identifyPair(request);
+    const cached = pairResults.get(source.identity.key);
     if (cached) return cached;
     if (sealedProof) throw new Error("Prepared similarity is sealed; new pairs are not permitted");
 
+    if (source.domain === "collection" && cacheWasReadable) {
+      const previous = comparisons?.pairs.get(source.identity.key);
+      if (previous) {
+        pairResults.set(previous.key, previous);
+        return previous;
+      }
+    }
+    const pair = source.domain === "collection" ? collectionPair(source.identity) : source;
     const vectorA = encode(pair.vectorKeyA, pair.gameA);
     const vectorB = encode(pair.vectorKeyB, pair.gameB);
     const factualAvailable = vectorA !== null && vectorB !== null;
@@ -462,11 +525,6 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
           ? ({ availability: "available", value: ownerNote.value } as const)
           : ({ availability: "unavailable" } as const),
     };
-    const immutableComponents = Object.freeze({
-      factual: Object.freeze({ ...components.factual }),
-      description: Object.freeze({ ...components.description }),
-      ownerNote: Object.freeze({ ...components.ownerNote }),
-    });
     const immutableEvidence: StagedSimilarityEvidence = Object.freeze({
       factual: factualAvailable ? "available" : "missing-source",
       description: freezeEvidenceComponent(description),
@@ -474,17 +532,10 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
     });
     const result: ResolvedPair = Object.freeze({
       key: pair.identity.key,
-      components: immutableComponents,
-      similarity: unifiedSimilarity(immutableComponents, sources.similaritySettings),
+      similarity: unifiedSimilarity(components, sources.similaritySettings),
       evidence: immutableEvidence,
     });
     pairResults.set(result.key, result);
-    examined.set(result.key, {
-      key: result.key,
-      factual: result.evidence.factual,
-      description: result.evidence.description,
-      ownerNote: result.evidence.ownerNote,
-    });
     return result;
   }
 
@@ -495,7 +546,7 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
   }
 
   function resultFor(pair: StagedSimilarityPair): ResolvedPair | undefined {
-    const identity = resolvePair(pair).identity;
+    const identity = identifyPair(pair).identity;
     const result = pairResults.get(identity.key);
     if (!result && sealedProof) {
       throw new Error("Prepared similarity is sealed; new pairs are not permitted");
@@ -505,15 +556,25 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
 
   function sealProof(): SemanticScoringInputProofV2 {
     if (sealedProof) return sealedProof;
-    const ordered = [...examined.values()].sort((left, right) => left.key.localeCompare(right.key));
-    const demandedPairsIdentity = canonicalSha256(ordered.map((entry) => entry.key));
-    const examinedComponentsIdentity = canonicalSha256(
-      ordered.map(({ key, ...components }) => ({ key, ...components })),
+    const ordered = [...pairResults.values()].sort((left, right) =>
+      left.key.localeCompare(right.key),
     );
+    // Only identical immutable comparisons in identical order prove both digests.
+    // Always bind them to this capture below, even when every comparison was a hit.
+    const previous = comparisons?.digests;
+    const sameDemand =
+      previous?.ordered.length === ordered.length &&
+      ordered.every((entry, index) => entry === previous.ordered[index]);
+    const demandedPairsIdentity = sameDemand
+      ? previous.demandedPairsIdentity
+      : canonicalSha256(ordered.map((entry) => entry.key));
+    const examinedComponentsIdentity = sameDemand
+      ? previous.examinedComponentsIdentity
+      : canonicalSha256(ordered.map(({ key, evidence }) => ({ key, ...evidence })));
     const proof = SemanticScoringInputProofV2Schema.parse({
       version: 2,
       mode: "unified-similarity",
-      algorithmVersion: "unified-jaccard-manhattan-jev-v1",
+      algorithmVersion: SIMILARITY_ALGORITHM_VERSION,
       identity: canonicalSha256({
         domain: "staged-semantic-scoring-input-proof-v2",
         sourceIdentity: capture.durableIdentity,
@@ -524,6 +585,15 @@ export function createPreparedSimilarity(options: PreparedSimilarityOptions) {
       examinedComponentsIdentity,
     });
     sealedProof = Object.freeze(proof);
+    if (comparisons && !sameDemand && isReusable()) {
+      // At most one unordered pair per two members of this generation. A narrower
+      // request must not evict the collection comparisons used by the next snapshot.
+      for (const entry of ordered) comparisons.pairs.set(entry.key, entry);
+      if (!previous || ordered.length >= previous.ordered.length) {
+        comparisons.digests = { ordered, demandedPairsIdentity, examinedComponentsIdentity };
+      }
+    }
+    comparisons = undefined;
     return sealedProof;
   }
 

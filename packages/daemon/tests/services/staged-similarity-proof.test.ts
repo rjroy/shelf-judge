@@ -33,6 +33,7 @@ import {
 } from "../../src/services/staged-similarity-capture.js";
 import {
   createPreparedSimilarity,
+  type CollectionComparisonMemo,
   type StagedSimilarityPair,
 } from "../../src/services/prepared-similarity.js";
 
@@ -426,6 +427,45 @@ describe("staged source capture and prepared similarity proof", () => {
       expect(mismatched.evidence(pair)?.description).toEqual({ state: "invalid-row" });
       expect(mismatchedProof.examinedComponentsIdentity).not.toBe(
         validProof.examinedComponentsIdentity,
+      );
+    });
+  });
+
+  test("warm proofs distinguish equal-sized demands in the same collection generation", async () => {
+    await withCache((cache) => {
+      const current = sources({ notePermission: false, ownerNoteWeight: 0 });
+      const [a, b, c] = current.collection.games;
+      if (!a || !b || !c) throw new Error("fixture requires three collection games");
+      const ab = { domain: "collection", gameAId: a.id, gameBId: b.id } as const;
+      const ac = { domain: "collection", gameAId: a.id, gameBId: c.id } as const;
+      const bc = { domain: "collection", gameAId: b.id, gameBId: c.id } as const;
+      cache.upsert(collectionRow(current, a, c, "C_ONLY", "C", 0.2));
+      cache.upsert(collectionRow(current, b, c, "C_ONLY", "C", 0.8));
+
+      function resolve(
+        pairs: readonly StagedSimilarityPair[],
+        comparisonMemo?: CollectionComparisonMemo,
+      ) {
+        const capture = captureStagedSimilaritySources(current, { readCurrent: () => current });
+        const prepared = createPreparedSimilarity({ capture, cache, comparisonMemo });
+        prepared.resolvePairs(pairs);
+        return {
+          proof: prepared.sealProof(),
+          results: pairs.map((pair) => ({
+            evidence: prepared.evidence(pair),
+            similarity: prepared.similarity(pair),
+          })),
+        };
+      }
+
+      const memo: CollectionComparisonMemo = {};
+      resolve([bc], memo); // Prime the pair unique to the second demand.
+      const first = resolve([ab, ac], memo);
+      const second = resolve([ab, bc], memo);
+      expect(second).toEqual(resolve([ab, bc]));
+      expect(second.proof.demandedPairsIdentity).not.toBe(first.proof.demandedPairsIdentity);
+      expect(second.proof.examinedComponentsIdentity).not.toBe(
+        first.proof.examinedComponentsIdentity,
       );
     });
   });

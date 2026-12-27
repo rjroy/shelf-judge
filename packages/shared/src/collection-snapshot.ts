@@ -1,9 +1,6 @@
 import { z } from "zod";
-import {
-  FitnessResultResponseSchema,
-  NichePositionResponseSchema,
-  PurchaseUtilizationResultSchema,
-} from "./validation";
+
+export const COLLECTION_SNAPSHOT_REPRESENTATION_VERSION = 2;
 
 const Finite = z.number().finite();
 const NonNegativeFinite = Finite.nonnegative();
@@ -86,11 +83,69 @@ export const CollectionSnapshotAxisSchema = z
     }
   });
 
-const VariantResultSchema = z
+const CollectionSnapshotScoreSchema = z
   .object({
-    score: FitnessResultResponseSchema.nullable(),
+    score: Finite,
+    ratedAxisCount: NonNegativeInteger,
+    breakdown: z.array(z.object({ axisId: Id, effectiveRating: Finite.nullable() }).strict()),
+    vetoed: z.boolean(),
+    redundancyAdjustment: z.object({ penalty: Finite }).strict().nullable(),
+    predictionMeta: z
+      .object({
+        confidence: z.enum(["actual", "strong", "moderate", "weak", "insufficient"]),
+        predictedAxisCount: NonNegativeInteger,
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
+const UtilizationDisplaySchema = z.object({ display: z.string() }).strict();
+const CollectionSnapshotPurchaseUtilizationSchema = z
+  .object({
+    components: z
+      .object({
+        valueRemaining: UtilizationDisplaySchema,
+        estimatedAdditionalPlays: UtilizationDisplaySchema,
+      })
+      .strict(),
+    sort: z
+      .object({
+        valueRemainingHundredths: z.string().nullable(),
+        estimatedAdditionalPlays: z.union([
+          z.object({ category: z.literal("finite"), wholePlays: z.string() }).strict(),
+          z
+            .object({
+              category: z.enum(["unreachable", "unavailable", "not-applicable"]),
+              wholePlays: z.null(),
+            })
+            .strict(),
+        ]),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const CollectionSnapshotVariantSchema = z
+  .object({
+    score: CollectionSnapshotScoreSchema.nullable(),
     displayScore: z.string().nullable(),
-    purchaseUtilization: PurchaseUtilizationResultSchema,
+    purchaseUtilization: CollectionSnapshotPurchaseUtilizationSchema,
+  })
+  .strict();
+
+export const CollectionSnapshotNichePositionSchema = z
+  .object({
+    niches: z.array(
+      z
+        .object({
+          type: z.enum(["mechanic", "category", "family"]),
+          name: Id,
+          rank: NonNegativeInteger,
+          isChampion: z.boolean(),
+        })
+        .strict(),
+    ),
   })
   .strict();
 
@@ -99,10 +154,10 @@ export const CollectionSnapshotGameRowSchema = z
     game: CollectionSnapshotGameSchema,
     /** Presence only; private owner-note text is never exposed in a snapshot. */
     ownerNotePresent: z.boolean(),
-    ordinary: VariantResultSchema,
+    ordinary: CollectionSnapshotVariantSchema,
     redundancySimilarityInfo: RedundancySimilarityInfoSchema,
     predicted: z.union([
-      VariantResultSchema.extend({ availability: z.literal("available") }).strict(),
+      CollectionSnapshotVariantSchema.extend({ availability: z.literal("available") }).strict(),
       z.object({ availability: z.literal("unavailable"), reason: z.string().min(1) }).strict(),
     ]),
     hasTournamentData: z.boolean(),
@@ -194,7 +249,7 @@ const UnavailableFeatureSchema = z
   .strict();
 export const CollectionSnapshotSchema = z
   .object({
-    representationVersion: z.literal(1),
+    representationVersion: z.literal(COLLECTION_SNAPSHOT_REPRESENTATION_VERSION),
     collectionId: Id,
     serverId: Id,
     status: z.enum(["complete", "degraded"]),
@@ -208,7 +263,7 @@ export const CollectionSnapshotSchema = z
         .object({
           availability: z.literal("available"),
           positions: z.array(
-            z.object({ gameId: Id, position: NichePositionResponseSchema }).strict(),
+            z.object({ gameId: Id, position: CollectionSnapshotNichePositionSchema }).strict(),
           ),
         })
         .strict(),
@@ -312,5 +367,6 @@ export const CollectionSnapshotSchema = z
 
 export type CollectionSnapshotGame = z.infer<typeof CollectionSnapshotGameSchema>;
 export type CollectionSnapshotGameRow = z.infer<typeof CollectionSnapshotGameRowSchema>;
+export type CollectionSnapshotVariant = z.infer<typeof CollectionSnapshotVariantSchema>;
 export type CollectionSnapshotCapacity = z.infer<typeof CollectionSnapshotCapacitySchema>;
 export type CollectionSnapshot = z.infer<typeof CollectionSnapshotSchema>;

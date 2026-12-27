@@ -7,24 +7,32 @@ import {
   CollectionSnapshotSchema,
 } from "../src";
 
+const emptySnapshot = {
+  collectionId: "collection-1",
+  serverId: "server-1",
+  status: "complete",
+  unavailableFeatures: [],
+  axes: [],
+  ignoredTags: [],
+  redundancyMode: "off",
+  games: [],
+  nichePositions: { availability: "available", positions: [] },
+  capacity: { availability: "available", result: null },
+  counts: { total: 0, rated: 0, predicted: 0, unavailablePredictions: 0 },
+  averageScore: null,
+};
+
 describe("collection snapshot contract", () => {
   test("accepts empty collections and preserves legitimate null and zero values", () => {
-    const snapshot = {
-      representationVersion: 1,
-      collectionId: "collection-1",
-      serverId: "server-1",
-      status: "complete",
-      unavailableFeatures: [],
-      axes: [],
-      ignoredTags: [],
-      redundancyMode: "off",
-      games: [],
-      nichePositions: { availability: "available", positions: [] },
-      capacity: { availability: "available", result: null },
-      counts: { total: 0, rated: 0, predicted: 0, unavailablePredictions: 0 },
-      averageScore: null,
-    };
-    expect(CollectionSnapshotSchema.safeParse(snapshot).success).toBe(true);
+    expect(
+      CollectionSnapshotSchema.safeParse({ ...emptySnapshot, representationVersion: 2 }).success,
+    ).toBe(true);
+  });
+
+  test("rejects a v1 snapshot even when its empty body needs no row conversion", () => {
+    expect(
+      CollectionSnapshotSchema.safeParse({ ...emptySnapshot, representationVersion: 1 }).success,
+    ).toBe(false);
   });
 
   test("strictly excludes owner notes and unneeded BGG/entity data from game projection", () => {
@@ -222,19 +230,45 @@ describe("collection snapshot contract", () => {
       updatedAt: "2025-01-02T00:00:00Z",
       ratings: {},
       bggData: null,
+      boxDimensions: null,
       minPlayers: 1,
       maxPlayers: 4,
       bestPlayers: 2,
       playingTime: 60,
       ownership: "owned",
     };
-    const compact = JSON.stringify({
-      game: projection,
-      score: null,
+    const ordinary = {
+      score: {
+        score: 7,
+        ratedAxisCount: 1,
+        breakdown: [{ axisId: "axis", effectiveRating: 7 }],
+        vetoed: false,
+        predictionMeta: null,
+        redundancyAdjustment: null,
+      },
       displayScore: "7.0",
-      purchaseUtilization: { outcome: "unavailable" },
-    });
-    const fullListCopy = JSON.stringify({
+      purchaseUtilization: {
+        components: {
+          valueRemaining: { display: "Unavailable" },
+          estimatedAdditionalPlays: { display: "Unavailable" },
+        },
+        sort: {
+          valueRemainingHundredths: null,
+          estimatedAdditionalPlays: { category: "unavailable", wholePlays: null },
+        },
+      },
+    };
+    const compact = {
+      game: projection,
+      ownerNotePresent: true,
+      ordinary,
+      predicted: { ...ordinary, availability: "available" },
+      redundancySimilarityInfo: { status: "disabled", generationId: null },
+      hasTournamentData: false,
+      tournament: null,
+    };
+    expect(CollectionSnapshotGameRowSchema.safeParse(compact).success).toBe(true);
+    const fullListCopy = {
       game: {
         ...projection,
         bggData: {
@@ -254,7 +288,7 @@ describe("collection snapshot contract", () => {
       score: null,
       displayScore: "7.0",
       purchaseUtilization: { outcome: "unavailable" },
-    });
+    };
     expect(Buffer.byteLength(JSON.stringify({ rows: [compact] }))).toBeLessThan(
       Buffer.byteLength(
         JSON.stringify({

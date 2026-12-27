@@ -24,7 +24,10 @@ import {
 } from "@shelf-judge/shared";
 import { createStorageService } from "../../src/services/storage-service.js";
 import { computeCollectionProfile } from "../../src/services/collection-profile-engine.js";
-import { profileSourceIdentity } from "../../src/services/profile-source-coordinator.js";
+import {
+  profileSourceCoordinatorFor,
+  profileSourceIdentity,
+} from "../../src/services/profile-source-coordinator.js";
 import { createMockFileOps } from "../helpers/mock-file-ops.js";
 import { createFileOps } from "../../src/services/file-ops.js";
 import type { Logger } from "../../src/services/logger.js";
@@ -78,7 +81,7 @@ function captureLogger(): { entries: string[]; logger: Logger } {
 }
 
 describe("StorageService.loadJevSourceSnapshot", () => {
-  test("validates each current collection read once and observes later disk replacements", async () => {
+  test("validates unchanged current collection bytes once and validates later disk replacements", async () => {
     const { service, fileOps } = makeService();
     const initial = await service.loadCollection();
     const writeMethods = new Set(["writeFile", "writeFileExclusive", "rename", "unlink"]);
@@ -99,6 +102,9 @@ describe("StorageService.loadJevSourceSnapshot", () => {
       const firstDiskRead = await service.loadCollection();
       expect(parseCalls).toBe(1);
       expect(firstDiskRead).toEqual(initial);
+
+      expect(await service.loadCollection()).toEqual(firstDiskRead);
+      expect(parseCalls).toBe(1);
 
       const replacement = JSON.parse(fileOps.files.get(COLLECTION_PATH)!) as Record<
         string,
@@ -712,6 +718,106 @@ function currentGame(overrides: Partial<DurableGame> = {}): DurableGame {
 }
 
 describe("StorageService.loadCollection", () => {
+  test("rereads unchanged bytes and isolates nested values across mutable loads", async () => {
+    const stored = currentCollection({ games: [currentGame({ name: "First" })] });
+    const { service, fileOps } = makeService({
+      [COLLECTION_PATH]: JSON.stringify(stored),
+    });
+
+    const first = await service.loadCollection();
+    const second = await service.loadCollection();
+    const firstGame = first.games[0];
+    const secondGame = second.games[0];
+    if (!firstGame || !secondGame) throw new Error("Expected both loads to return the stored game");
+    const confirmedAt = stored.updatedAt;
+    firstGame.manualValues.playingTime = { value: 90, source: "manual", confirmedAt };
+    secondGame.manualValues.playingTime = { value: 120, source: "manual", confirmedAt };
+    expect(firstGame.manualValues.playingTime.value).toBe(90);
+    second.games.pop();
+
+    expect(await service.loadCollection()).toEqual(stored);
+    const collectionReads = () =>
+      fileOps.calls.filter(
+        ({ method, args }) => method === "readFile" && args[0] === COLLECTION_PATH,
+      );
+    expect(collectionReads()).toHaveLength(3);
+
+    // Simulate a same-size in-place edit with no observable metadata or revision change.
+    fileOps.files.set(
+      COLLECTION_PATH,
+      JSON.stringify({ ...stored, games: [currentGame({ name: "Other" })] }),
+    );
+    const replaced = await service.loadCollection();
+    expect(replaced.revision).toBe(stored.revision);
+    expect(replaced.games[0]?.name).toBe("Other");
+    expect(collectionReads()).toHaveLength(4);
+  });
+
+  test("surfaces read failure, corruption and deletion after a valid load", async () => {
+    const text = JSON.stringify(currentCollection());
+    const { service, fileOps } = makeService({ [COLLECTION_PATH]: text });
+    const initial = await service.loadCollection();
+    const readFile = fileOps.readFile.bind(fileOps);
+    fileOps.readFile = () => Promise.reject(new Error("collection temporarily unreadable"));
+    await expectPromiseToReject(service.loadCollection(), "collection temporarily unreadable");
+    expect(service.sourceVector!().unavailableSources).toContain("collection");
+
+    fileOps.readFile = readFile;
+    expect(await service.loadCollection()).toEqual(initial);
+    expect(service.sourceVector!().unavailableSources).not.toContain("collection");
+
+    const corruptText = "{";
+    fileOps.files.set(COLLECTION_PATH, corruptText);
+    // eslint-disable-next-line @typescript-eslint/await-thenable -- bun:test expect().rejects is thenable
+    await expect(service.loadCollection()).rejects.toThrow(SyntaxError);
+    expect(fileOps.files.get(COLLECTION_PATH)).toBe(corruptText);
+
+    fileOps.files.set(COLLECTION_PATH, text);
+    expect(await service.loadCollection()).toEqual(initial);
+    await fileOps.unlink(COLLECTION_PATH);
+    await expectPromiseToReject(
+      service.loadCollection(),
+      "established collection file disappeared",
+    );
+    expect(fileOps.files.has(COLLECTION_PATH)).toBe(false);
+  });
+
+  test("loads the actual bytes after a committed rename is superseded before verification", async () => {
+    const stored = currentCollection({ revision: 4 });
+    const { service, fileOps } = makeService({ [COLLECTION_PATH]: JSON.stringify(stored) });
+    const initial = await service.loadCollection();
+    const replacement = { ...stored, name: "Outside" };
+    const rename = fileOps.rename.bind(fileOps);
+    fileOps.rename = async (from, to) => {
+      await rename(from, to);
+      if (to === COLLECTION_PATH) fileOps.files.set(to, JSON.stringify(replacement, null, 2));
+    };
+
+    await expectPromiseToReject(
+      service.saveCollection({ ...initial, name: "Pending" }),
+      "changed after atomic write",
+    );
+    expect(service.sourceVector!().unavailableSources).toContain("collection");
+    expect(await service.loadCollection()).toEqual(replacement);
+    expect(service.sourceVector!().unavailableSources).not.toContain("collection");
+  });
+
+  test("persists normalization again when the exact pre-normalization bytes are restored", async () => {
+    const originalText = JSON.stringify({
+      ...currentCollection({ revision: 5 }),
+      games: [{ ...currentGame(), acquisition: null }],
+    });
+    const { service, fileOps } = makeService({ [COLLECTION_PATH]: originalText });
+    const first = await service.loadCollection();
+    expect(first.revision).toBe(6);
+    const normalizedText = fileOps.files.get(COLLECTION_PATH);
+    expect(normalizedText).not.toBe(originalText);
+
+    await fileOps.writeFile(COLLECTION_PATH, originalText);
+    expect(await service.loadCollection()).toEqual(first);
+    expect(fileOps.files.get(COLLECTION_PATH)).toBe(normalizedText);
+  });
+
   test("keeps repeated ordinary current collection loads quiet", async () => {
     const { entries, logger } = captureLogger();
     const service = createStorageService({
@@ -1912,11 +2018,16 @@ describe("StorageService — concurrent first-time load lock", () => {
       fileOps,
     });
 
-    const [a, b] = await Promise.all([service.loadCollection(), service.loadCollection()]);
+    // Enter together so the coordinator does not serialize away the shared load.
+    const [a, b] = await profileSourceCoordinatorFor(service).runExclusive(() =>
+      Promise.all([service.loadCollection(), service.loadCollection()]),
+    );
 
     expect(a.name).toBe(b.name);
     expect(a.id).toBe(b.id);
     expect(a.axes.map((axis) => axis.name).sort()).toEqual(b.axes.map((axis) => axis.name).sort());
+    expect(a.axes).not.toBe(b.axes);
+    expect(a.axes[0]).not.toBe(b.axes[0]);
 
     const collectionWrites = fileOps.calls.filter(
       (c) => c.method === "writeFileExclusive" && c.args[0].includes("collection.json"),
