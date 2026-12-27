@@ -1,5 +1,16 @@
 # Agent Instructions
 
+## Branches, pull requests, and deployment
+
+- Create a task branch from the latest `origin/master` before making changes,
+  or continue on the existing branch for an open PR. Never commit or push
+  directly to `master`. This applies to documentation and small fixes too.
+- Verify the changes, commit on the task branch, push it, and open or update
+  a pull request against `master`. Stop at the PR. Do not merge it.
+- Do not deploy, restart the live services, or modify the installation in
+  `~/Applications/shelf-judge`. Leave rollout to the existing update process.
+  Verify fixes in isolation, even when the running app lacks the fix.
+
 ## Lore authority
 
 Treat `.lore/reference/` as current authority. The following mixed-era specs
