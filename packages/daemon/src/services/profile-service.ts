@@ -35,6 +35,7 @@ import {
   type ProfileSources,
 } from "./profile-source-coordinator.js";
 import type { AttentionCandidateReadFreshness } from "./attention-disposition-maintenance.js";
+import { currentAttentionDispositionVersion } from "./attention-disposition-service.js";
 import type { SourceVector } from "./source-vector.js";
 import type { PrivateDisplayedFitnessService } from "./displayed-fitness-service.js";
 import { createLogger } from "./logger.js";
@@ -227,7 +228,7 @@ function attentionCards(
         : null;
     if (winner.ruleId === "explicit-intention" && intention === null)
       throw new Error(`Candidate intention is missing for ${game.id}`);
-    const expectedVersion = row.evaluation.disposition?.version ?? 0;
+    const expectedVersion = currentAttentionDispositionVersion(sources.collection, game.id);
     const actionIds = presentation.actions as readonly CollectionProfileAttentionActionId[];
     const actions = actionIds.map((action) => {
       const operationId = operationForAction[action];
@@ -498,7 +499,17 @@ export function createProfileService(deps: ProfileServiceDeps): ProfileService {
                 source: sources.collection,
                 profile: validated.data.profile,
               });
-              if (cachedSnapshot.success) return cachedSnapshot.data.profile;
+              // Older caches may have used the visible (not durable) disposition version.
+              if (
+                cachedSnapshot.success &&
+                cachedSnapshot.data.profile.status === "available" &&
+                cachedSnapshot.data.profile.attention.cards.every(
+                  (card) =>
+                    card.disposition.expectedVersion ===
+                    currentAttentionDispositionVersion(sources.collection, card.gameId),
+                )
+              )
+                return cachedSnapshot.data.profile;
             } catch (error) {
               return unavailable(failureKind(error), error);
             }
