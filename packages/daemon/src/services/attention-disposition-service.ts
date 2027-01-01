@@ -74,8 +74,12 @@ function requestFingerprint(command: AttentionDispositionCommand): string {
   return attentionDispositionRequestFingerprint(command);
 }
 
-function currentDispositionVersion(collection: Collection, gameId: string): number {
-  const active =
+/** The latest accepted version survives expiry or removal of a disposition. */
+export function currentAttentionDispositionVersion(
+  collection: Pick<Collection, "attentionDispositions" | "commandReceipts">,
+  gameId: string,
+): number {
+  const stored =
     collection.attentionDispositions.find((item) => item.gameId === gameId)?.version ?? 0;
   const historical = collection.commandReceipts.reduce((highest, receipt) => {
     if (
@@ -87,7 +91,7 @@ function currentDispositionVersion(collection: Collection, gameId: string): numb
     }
     return highest;
   }, 0);
-  return Math.max(active, historical);
+  return Math.max(stored, historical);
 }
 
 function selectionMatches(
@@ -168,7 +172,10 @@ export class AttentionDispositionService {
             return rejection({ code: "game-not-found", gameId: command.gameId });
           if (game.ownership !== "owned")
             return rejection({ code: "ineligible-game", gameId: command.gameId });
-          if (currentDispositionVersion(collection, command.gameId) !== command.expectedVersion) {
+          if (
+            currentAttentionDispositionVersion(collection, command.gameId) !==
+            command.expectedVersion
+          ) {
             return rejection({
               code: "stale-version",
               gameId: command.gameId,

@@ -10,6 +10,8 @@ import {
   UTILIZATION_OBSERVED_AT,
 } from "../../../../test-fixtures/purchase-utilization-responses.js";
 import {
+  AttentionDispositionCommandResultSchema,
+  CollectionProfileResultSchema,
   createInitialEntityMetadata,
   createInitialSemanticRedundancyStateV10,
   type DurableGame,
@@ -25,6 +27,63 @@ const command = {
 };
 
 describe("profile attention routes", () => {
+  test("accepts a refreshed Not now command for the same never-played card after snooze expiry", async () => {
+    let now = "2025-12-31T23:59:59.999Z";
+    const context = await createHydratedTestApp({ now: () => now });
+    const { game } = await context.gameService.addGame({ name: "Unplayed game" });
+    now = "2026-01-01T00:00:00.000Z";
+    expect((await context.intentionService.setPlayCount(game.id, 0)).ok).toBe(true);
+
+    async function getCards() {
+      const response = await jsonRequest(context.app, "GET", "/api/profile");
+      expect(response.status).toBe(200);
+      const profile = CollectionProfileResultSchema.parse(await response.json());
+      if (profile.status !== "available") throw new Error("Expected available Profile");
+      return profile.attention.cards;
+    }
+
+    async function getNotNowCommand() {
+      const card = (await getCards()).find(({ gameId }) => gameId === game.id);
+      expect(card?.ruleId).toBe("never-played");
+      const command = card?.actions.find(({ action }) => action === "not-now")?.command;
+      if (!command) throw new Error("Expected a Not now command on the Profile card");
+      return command;
+    }
+
+    const firstCommand = await getNotNowCommand();
+    const firstResponse = await jsonRequest(context.app, "POST", "/api/profile/attention/not-now", {
+      ...firstCommand,
+      commandId: "81000000-0000-4000-8000-000000000001",
+    });
+    expect(firstResponse.status).toBe(200);
+    expect(
+      AttentionDispositionCommandResultSchema.parse(await firstResponse.json()),
+    ).toMatchObject({
+      outcome: "accepted",
+      receipt: { accepted: { kind: "snoozed", version: 1 } },
+    });
+    expect(await getCards()).toHaveLength(0);
+
+    const snoozedCollection = await context.storageService.loadCollection();
+    now = "2026-01-31T00:00:00.000Z";
+    const refreshedCommand = await getNotNowCommand();
+    expect(refreshedCommand.fingerprint).toBe(firstCommand.fingerprint);
+    expect(await context.storageService.loadCollection()).toEqual(snoozedCollection);
+
+    const response = await jsonRequest(context.app, "POST", "/api/profile/attention/not-now", {
+      ...refreshedCommand,
+      commandId: "81000000-0000-4000-8000-000000000002",
+    });
+    expect({
+      status: response.status,
+      result: AttentionDispositionCommandResultSchema.parse(await response.json()),
+    }).toMatchObject({
+      status: 200,
+      result: { outcome: "accepted", receipt: { accepted: { kind: "snoozed", version: 2 } } },
+    });
+    expect(await getCards()).toHaveLength(0);
+  });
+
   test.each([
     ["not-now", "33333333-3333-4333-8333-333333333333"],
     ["intentional", "44444444-4444-4444-8444-444444444444"],
